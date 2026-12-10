@@ -717,11 +717,12 @@ func reviewParent(ctx context.Context, repo *git.Repo, review *lifecycle.Event) 
 func newChangeDiscussionCommand(a *app) *cobra.Command {
 	return &cobra.Command{
 		Use:   "discussion [path]",
-		Short: "Create the changeset's review discussion file (or a per-file discussion)",
+		Short: "Create the changeset's review discussion file (or a mirrored file/directory discussion)",
 		Long: `Write changesets/<changeset>/DISCUSSION.md — or, when a repository-relative
-path is given, changesets/<changeset>/discussion/<path>.md — from the repository's
-scaffold, or report that it is already there. The command is non-interactive and
-opens nothing: the file is ordinary Markdown and you edit it with your own editor.
+file or directory path is given, changesets/<changeset>/discussion/<path>.md (for files)
+or changesets/<changeset>/discussion/<dir>/DISCUSSION.md (for directories) — from the
+repository's scaffold, or report that it is already there. The command is non-interactive
+and opens nothing: the file is ordinary Markdown and you edit it with your own editor.
 
 This is the author's half of a file the reviewer opens with ` + "`git pair review discussion`" + `. Reach
 for it when the review reached you somewhere other than that file — a comment in a source file, or
@@ -730,11 +731,12 @@ live where the rest of the conversation lives.
 
 The file has no schema, and nothing reads it: the headings, their level, and the shape of a reply
 belong to the two people writing it, and git history says who wrote what. A team that wants a shape
-writes .git-pair/discussion-template.md (or .git-pair/file-discussion-template.md for per-file notes,
-where {{path}} names the file) and commits it, and that becomes the scaffold instead of the built-in
-title.`,
+writes .git-pair/discussion-template.md (or .git-pair/file-discussion-template.md for mirrored notes,
+where {{path}} names the target) and commits it, and that becomes the scaffold instead of the
+built-in title.`,
 		Example: `  git pair change discussion
   git pair change discussion src/service.ts
+  git pair change discussion src/
   git pair change discussion --json`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -764,7 +766,7 @@ func runChangeDiscussion(ctx context.Context, a *app, rawTarget string) error {
 		}
 		path = s.cs.DiscussionPath()
 	} else {
-		target, err = changeset.NormalizeDiscussionTarget(rawTarget)
+		target, err = changeset.ResolveDiscussionTarget(s.repo, rawTarget)
 		if err != nil {
 			return &usageError{err}
 		}

@@ -1096,7 +1096,9 @@ func ResolveDiscussionTemplate(repo *git.Repo, slug string) (string, error) {
 // --- file-level discussion ----------------------------------------------------
 
 // NormalizeDiscussionTarget cleans a repository-relative target path for a
-// per-file discussion, rejecting empty, absolute, or parent-escaping paths.
+// per-file or per-directory discussion, rejecting empty, absolute, or
+// parent-escaping paths. A trailing slash is preserved to denote a directory
+// target (e.g. "internal/tui/").
 func NormalizeDiscussionTarget(target string) (string, error) {
 	raw := strings.TrimSpace(target)
 	if raw == "" {
@@ -1108,24 +1110,55 @@ func NormalizeDiscussionTarget(target string) (string, error) {
 	if strings.Contains(raw, "\\") {
 		raw = strings.ReplaceAll(raw, "\\", "/")
 	}
+	isDir := strings.HasSuffix(raw, "/")
 	clean := filepath.ToSlash(filepath.Clean(raw))
 	clean = strings.TrimPrefix(clean, "./")
 	if clean == "" || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
 		return "", fmt.Errorf("discussion target %q escapes the repository root", target)
 	}
+	if isDir {
+		return clean + "/", nil
+	}
 	return clean, nil
 }
 
-// FileDiscussionPath maps a repository-relative path to its mirrored discussion
-// file under changesets/<id>/discussion/<path>.md. It creates nothing.
+// ResolveDiscussionTarget normalizes target and promotes an existing working-tree
+// directory without a trailing slash (e.g. "internal/tui") to its directory
+// spelling ("internal/tui/") so CLI callers do not have to remember the slash.
+func ResolveDiscussionTarget(repo *git.Repo, target string) (string, error) {
+	clean, err := NormalizeDiscussionTarget(target)
+	if err != nil {
+		return "", err
+	}
+	if strings.HasSuffix(clean, "/") || repo == nil || repo.Dir == "" {
+		return clean, nil
+	}
+	if info, err := os.Stat(filepath.Join(repo.Dir, filepath.FromSlash(clean))); err == nil && info.IsDir() {
+		return clean + "/", nil
+	}
+	return clean, nil
+}
+
+// FileDiscussionPath maps a repository-relative file or directory path to its
+// mirrored discussion file under changesets/<id>/discussion/:
+//   - file "src/service.ts"  -> changesets/<id>/discussion/src/service.ts.md
+//   - dir  "src/"            -> changesets/<id>/discussion/src/DISCUSSION.md
+//
+// Because file discussions always append ".md", a file named "src/DISCUSSION.md"
+// maps to ".../src/DISCUSSION.md.md" and never collides with the directory's own
+// ".../src/DISCUSSION.md". It creates nothing.
 func (c Changeset) FileDiscussionPath(target string) (string, error) {
 	clean, err := NormalizeDiscussionTarget(target)
 	if err != nil {
 		return "", err
 	}
+	bare := strings.TrimSuffix(clean, "/")
 	discRoot := filepath.ToSlash(c.Path(DiscussionDir))
-	if clean == discRoot || strings.HasPrefix(clean, discRoot+"/") {
-		return "", fmt.Errorf("%s is already a file discussion; edit it directly", clean)
+	if bare == discRoot || strings.HasPrefix(bare, discRoot+"/") {
+		return "", fmt.Errorf("%s is already a discussion path; edit it directly", clean)
+	}
+	if strings.HasSuffix(clean, "/") {
+		return filepath.ToSlash(c.Path(DiscussionDir, filepath.FromSlash(bare), DiscussionFile)), nil
 	}
 	return filepath.ToSlash(c.Path(DiscussionDir, filepath.FromSlash(clean+".md"))), nil
 }
@@ -1163,11 +1196,12 @@ func ResolveFileDiscussionTemplate(repo *git.Repo, slug, target string) (string,
 	return strings.ReplaceAll(s, FilePathToken, target), nil
 }
 
-// EnsureFileDiscussion creates changesets/<id>/discussion/<target>.md from the
-// scaffold when absent, returning the repository-relative discussion path and
-// whether it was created.
+// EnsureFileDiscussion creates the mirrored discussion for a file
+// (changesets/<id>/discussion/<path>.md) or directory
+// (changesets/<id>/discussion/<dir>/DISCUSSION.md) from the scaffold when absent,
+// returning the repository-relative discussion path and whether it was created.
 func (c Changeset) EnsureFileDiscussion(repo *git.Repo, target string) (string, bool, error) {
-	clean, err := NormalizeDiscussionTarget(target)
+	clean, err := ResolveDiscussionTarget(repo, target)
 	if err != nil {
 		return "", false, err
 	}
@@ -1187,7 +1221,8 @@ func (c Changeset) EnsureFileDiscussion(repo *git.Repo, target string) (string, 
 }
 
 // FileDiscussions walks changesets/<id>/discussion/ in the working tree and
-// returns a map of repository-relative target path to its discussion file path.
+// returns a map of repository-relative target path (files without a trailing
+// slash, directories with a trailing slash) to its discussion file path.
 // A missing directory returns an empty map and no error.
 func (c Changeset) FileDiscussions(repo *git.Repo) (map[string]string, error) {
 	if repo == nil || c.Dir == "" {
@@ -1204,7 +1239,7 @@ func (c Changeset) FileDiscussions(repo *git.Repo) (map[string]string, error) {
 		if walkErr != nil {
 			return walkErr
 		}
-		if d.IsDir() || !strings.HasSuffix(d.Name(), ".md") {
+		if d.IsDir() {
 			return nil
 		}
 		rel, err := filepath.Rel(root, p)
@@ -1212,6 +1247,15 @@ func (c Changeset) FileDiscussions(repo *git.Repo) (map[string]string, error) {
 			return err
 		}
 		relSlash := filepath.ToSlash(rel)
+		if d.Name() == DiscussionFile {
+			if i := strings.LastIndex(relSlash, "/"); i > 0 {
+				out[relSlash[:i+1]] = filepath.ToSlash(c.Path(DiscussionDir, rel))
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".md") {
+			return nil
+		}
 		target := strings.TrimSuffix(relSlash, ".md")
 		if target == "" {
 			return nil

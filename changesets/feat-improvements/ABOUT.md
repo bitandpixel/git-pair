@@ -4,39 +4,40 @@
 
 Three ergonomics improvements to the review workflow and TUI:
 
-1. **Mirrored per-file discussions** under `changesets/<id>/discussion/<path>.md`, reachable from both the
-   CLI (`git pair review discussion [path]`, `git pair change discussion [path]`) and the TUI (`D` to create
-   or edit in `$EDITOR`, `C` to preview in the right pane or overlay, and a `¶` indicator on files and folded
-   directories that have notes).
-
-> would it practical and valuable to support this mirroring for directories as well?
-
+1. **Mirrored file and directory discussions** under `changesets/<id>/discussion/` (`discussion/<path>.md`
+   for files and `discussion/<dir>/DISCUSSION.md` for directories), reachable from both the CLI
+   (`git pair review discussion [path]`, `git pair change discussion [path]`) and the TUI (`D` to create
+   or edit in `$EDITOR`, `C` to preview in the right pane or overlay, and a `¶` indicator on files and
+   directories with notes, bubbling up onto folded directories).
 2. **Toggleable, user-persisted bottom shortcut bar** via `?` across the list, preview pane, overlay, and span
    picker. Hiding it reclaims the footer rows and rule while still surfacing active status messages, drift
    warnings, and the submit prompt, and persists across repositories in `~/.config/git-pair/tui.json`
    (honouring `XDG_CONFIG_HOME`).
 3. **Pointer-routed mouse wheel scrolling** for the file navigation column: scrolling over the left column
-   (or anywhere when no preview pane is drawn) scrolls the file tree viewport (or an overflowing changeset
-   box) while keeping the cursor clamped inside the visible window so scrolling does not flicker the preview.
-
-> could we instead have the cursor stay in place and only the files shown are scrolled? a nav event snaps it back to the cursor. this is helpful for previewing a file and then getting a lay of the land at the same time
+   (or anywhere when no preview pane is drawn) scrolls only the visible rows of the file tree (or an
+   overflowing changeset box) while keeping the cursor and preview fixed in place; the next keyboard
+   navigation event snaps the viewport back to the cursor.
 
 ## What changed
 
-- **Mirrored file discussions (`internal/changeset`, `internal/cli`, `internal/tui`)**:
-  - `Changeset.FileDiscussionPath`, `NormalizeDiscussionTarget`, `ResolveFileDiscussionTemplate`,
-    `EnsureFileDiscussion`, and `FileDiscussions` map any repository-relative path to
-    `changesets/<id>/discussion/<path>.md` (rejecting absolute, escaping, or already-in-`discussion/` paths)
-    and support optional repository scaffolding via `.git-pair/file-discussion-template.md` with `{{slug}}`
-    and `{{path}}` tokens.
-  - `git pair review discussion [path]` and `git pair change discussion [path]` take an optional path
-    argument (omitted continues targeting `DISCUSSION.md`); `change discussion <path> --json` includes
-    `"target"`. `git pair change combine --discussion` also brings per-file discussions across into the
-    survivor's `discussion/` tree.
-  - In the TUI, `Session.scan` flags files with an existing mirrored discussion (`File.HasDiscussion`). The
-    tree marks those files (and folded directories containing them) with cyan `¶`, `D` creates/opens the
-    selected file's discussion in `$EDITOR` (gated on live spans), and `C` toggles previewing the file's
-    discussion in the right pane or overlay (`Enter` in a focused discussion preview opens it in `$EDITOR`).
+- **Mirrored file and directory discussions (`internal/changeset`, `internal/cli`, `internal/tui`)**:
+  - `Changeset.FileDiscussionPath`, `NormalizeDiscussionTarget`, `ResolveDiscussionTarget`,
+    `ResolveFileDiscussionTemplate`, `EnsureFileDiscussion`, and `FileDiscussions` map repository-relative
+    files to `changesets/<id>/discussion/<path>.md` and directories to
+    `changesets/<id>/discussion/<dir>/DISCUSSION.md` (promoting existing directories without a trailing slash
+    and rejecting absolute, escaping, or already-in-`discussion/` paths), with optional repository scaffolding
+    via `.git-pair/file-discussion-template.md` (`{{slug}}` and `{{path}}`). Because file discussions always
+    append `.md`, a file named `<dir>/DISCUSSION.md` mirrors to `discussion/<dir>/DISCUSSION.md.md` without
+    colliding with the directory's own `discussion/<dir>/DISCUSSION.md`.
+  - `git pair review discussion [path]` and `git pair change discussion [path]` take an optional file or
+    directory path (omitted continues targeting `DISCUSSION.md`); `change discussion <path> --json` includes
+    `"target"`. `git pair change combine --discussion` also brings mirrored file and directory discussions
+    across into the survivor's `discussion/` tree.
+  - In the TUI, `Session.scan` collects mirrored file and directory discussions. The tree marks files and
+    open directories with their own notes using cyan `¶` (and folded directories bubble up any nested file or
+    subdirectory notes), `D` creates/opens the selected file or directory's discussion in `$EDITOR` (gated on
+    live spans), and `C` toggles previewing it in the right pane or overlay (`Enter` in a focused discussion
+    preview opens it in `$EDITOR`).
 - **Helper bar toggle & user preferences (`internal/tui/prefs.go`, `tui.go`, `picker.go`)**:
   - `PrefsStore` atomically loads and saves `{"show_help": bool}` in `$XDG_CONFIG_HOME/git-pair/tui.json`
     (falling back to `~/.config/git-pair/tui.json`), with graceful fallback and a status note on malformed
@@ -46,8 +47,9 @@ Three ergonomics improvements to the review workflow and TUI:
 - **File-nav mouse scrolling (`internal/tui/mouse.go`, `tui.go`)**:
   - `handleWheel` routes wheel events by pointer column (`msg.X < m.dividerAt()` or `m.paneWidth() == 0`
     scrolls the left column; `msg.X >= m.dividerAt()` or `modePreview` scrolls the diff). Within the left
-    column, scrolling over an overflowing changeset box scrolls the box; otherwise `scrollFiles` shifts the
-    tree viewport by `wheelStep` and clamps `m.cursor` into view only when it would leave the window.
+    column, scrolling over an overflowing changeset box scrolls the box; otherwise `scrollFiles` shifts only
+    `m.scroll` by `wheelStep`, leaving `m.cursor` and the preview pinned until a keyboard navigation event
+    snaps the viewport back to the cursor.
 - **Docs and gates**: Updated `README.md`, `PRD.md`, `skills/git-pair/SKILL.md`,
   `skills/git-pair/references/cli.md`, and `scripts/gates/pty-walkthrough.sh` (which also pins
   `XDG_CONFIG_HOME` so host preferences never contaminate PTY checks).
@@ -89,9 +91,10 @@ In `git pair review`:
   is a personal terminal preference that should follow the reviewer across repositories without touching
   local or global `.gitconfig`. `reviewModel.prefs` stays `nil` in direct unit tests so tests never write to
   a developer's home directory.
-- **Viewport scroll with cursor clamping**: Scrolling the file tree shifts `m.scroll` by `wheelStep` (3
-  rows) and only moves `m.cursor` when needed to stay inside `[m.scroll, m.scroll+win)`, avoiding unnecessary
-  diff reloads while browsing a long file list.
+- **Viewport-only wheel scrolling with cursor snap-back**: Scrolling the file tree with the mouse wheel
+  shifts only `m.scroll` by `wheelStep` (3 rows) and leaves `m.cursor` (and the right-hand preview) pinned in
+  place, so a reviewer can preview one file while scrolling the tree to get a lay of the land. The next
+  keyboard navigation event runs `clamp()` and snaps the viewport back to the cursor.
 
 ## Where to look hardest
 

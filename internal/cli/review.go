@@ -159,25 +159,27 @@ func newReviewDiscussionCommand(a *app) *cobra.Command {
 		Use:   "discussion [path]",
 		Short: "Open the changeset's review discussion file (or a per-file discussion)",
 		Long: `Open changesets/<changeset>/DISCUSSION.md in $VISUAL or $EDITOR, or — when a
-repository-relative path is given — open the per-file discussion at
-changesets/<changeset>/discussion/<path>.md, writing the scaffold first when the
-file is not there yet.
+repository-relative file or directory path is given — open its mirrored discussion at
+changesets/<changeset>/discussion/<path>.md (for files) or
+changesets/<changeset>/discussion/<dir>/DISCUSSION.md (for directories), writing the
+scaffold first when the file is not there yet.
 
 This is where the review is talked about: what the reviewer wants changed, what the author
 answered, what the two of them settled and how. Both the changeset-wide DISCUSSION.md and
-mirrored per-file discussions under discussion/<path>.md have no schema — the headings,
-their level, and the shape of a reply belong to the people having the conversation. Git
-history supplies authorship and sequencing, so a reply is an appended section and nobody
-needs a tool to say who spoke.
+mirrored discussions under discussion/ have no schema — the headings, their level, and the
+shape of a reply belong to the people having the conversation. Git history supplies
+authorship and sequencing, so a reply is an appended section and nobody needs a tool to
+say who spoke.
 
 A team that wants a shape for it writes .git-pair/discussion-template.md (or
-.git-pair/file-discussion-template.md for per-file notes, where {{path}} names the file)
+.git-pair/file-discussion-template.md for mirrored notes, where {{path}} names the target)
 and commits it; that file becomes the scaffold instead of the built-in title.
 
 The author's route to the same file is ` + "`git pair change discussion`" + `, which writes the scaffold
 without needing a terminal.`,
 		Example: `  git pair review discussion
-  git pair review discussion src/service.ts`,
+  git pair review discussion src/service.ts
+  git pair review discussion src/`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			s, err := a.load(cmd.Context())
@@ -193,7 +195,7 @@ without needing a terminal.`,
 					return err
 				})
 			}
-			target, err := changeset.NormalizeDiscussionTarget(args[0])
+			target, err := changeset.ResolveDiscussionTarget(s.repo, args[0])
 			if err != nil {
 				return &usageError{err}
 			}

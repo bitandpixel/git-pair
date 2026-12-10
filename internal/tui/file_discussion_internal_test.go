@@ -55,18 +55,40 @@ func TestFileDiscussionIndicatorInTreeAndFoldedDir(t *testing.T) {
 
 	// Folding internal/app/ bubbles the indicator up onto the directory row.
 	m.setFolded("internal/app/", true)
+	foundFolded := false
 	for _, r := range m.fileRows() {
 		if r.path == "internal/app/" {
 			if !r.hasDiscussion || !strings.Contains(ansi.Strip(m.rowText(r)), "\u00b6") {
 				t.Errorf("folded directory row %q did not bubble up discussion indicator", ansi.Strip(m.rowText(r)))
 			}
+			foundFolded = true
+		}
+	}
+	if !foundFolded {
+		t.Fatal("folded internal/app/ row not found")
+	}
+
+	// An open directory with its own directory-level DISCUSSION.md wears `¶` on its own row.
+	m.setFolded("internal/app/", false)
+	if _, created, err := m.sess.Changeset().EnsureFileDiscussion(m.sess.Repo(), "internal/app/"); err != nil || !created {
+		t.Fatalf("EnsureFileDiscussion(internal/app/): created=%v err=%v", created, err)
+	}
+	if err := m.sess.Rescan(context.Background()); err != nil {
+		t.Fatalf("Rescan: %v", err)
+	}
+	m.refresh()
+	for _, r := range m.fileRows() {
+		if r.path == "internal/app/" {
+			if !r.hasDiscussion || !strings.Contains(ansi.Strip(m.rowText(r)), "\u00b6") {
+				t.Errorf("open directory with own DISCUSSION.md did not wear indicator: %q", ansi.Strip(m.rowText(r)))
+			}
 			return
 		}
 	}
-	t.Fatal("folded internal/app/ row not found")
+	t.Fatal("open internal/app/ row not found")
 }
 
-func TestDCreatesAndOpensMirroredFileDiscussion(t *testing.T) {
+func TestDCreatesAndOpensMirroredFileAndDirectoryDiscussion(t *testing.T) {
 	m := previewModel(t)
 	idx := indexOfNameBySuffix(t, m, ".go")
 	m = focusOnRow(t, m, idx)
@@ -93,13 +115,32 @@ func TestDCreatesAndOpensMirroredFileDiscussion(t *testing.T) {
 		t.Errorf("scaffold = %q, want %q", got, want)
 	}
 
-	// Refuses on a directory row.
-	mDir := focusOnRow(t, m, 0)
-	if mDir.rows[0].kind == rowDir {
-		got := pressRune(mDir, 'D')
-		if !strings.Contains(got.status, "is a directory") {
-			t.Errorf("D on directory gave status %q, want directory refusal", got.status)
+	// D on a directory row creates/opens changesets/<id>/discussion/<dir>/DISCUSSION.md.
+	mDir := newFileListModelWith(t, map[string]string{
+		"internal/app/service.go": "package app\n",
+	})
+	dirIdx := -1
+	for i, r := range mDir.fileRows() {
+		if r.kind == rowDir && r.path == "internal/app/" {
+			dirIdx = i
+			break
 		}
+	}
+	if dirIdx < 0 {
+		t.Fatal("internal/app/ directory row not found")
+	}
+	mDir = focusOnRow(t, mDir, dirIdx)
+	dirUpdated, dirCmd := mDir.Update(runeKey('D'))
+	rmDir := dirUpdated.(reviewModel)
+	wantDirDisc, err := rmDir.sess.FileDiscussionPath("internal/app/")
+	if err != nil {
+		t.Fatalf("FileDiscussionPath(internal/app/): %v", err)
+	}
+	if dirCmd == nil || rmDir.pendingNote != "Created "+wantDirDisc {
+		t.Errorf("D on directory gave cmd=%v pendingNote=%q, want Created %q", dirCmd != nil, rmDir.pendingNote, wantDirDisc)
+	}
+	if got, err := os.ReadFile(filepath.Join(rmDir.sess.Repo().Dir, wantDirDisc)); err != nil || string(got) != "# Discussion: internal/app/\n" {
+		t.Errorf("dir discussion content = %q (err=%v), want scaffold", string(got), err)
 	}
 
 	// Refuses on a historical span.
@@ -179,5 +220,34 @@ func TestCTogglesFileDiscussionPreviewInPaneAndOverlay(t *testing.T) {
 	ovBack := pressOverlay(t, ov, runeKey('C'))
 	if ovBack.previewDiscussion {
 		t.Error("second C in overlay did not return to diff")
+	}
+
+	// Directory rows also support `C` to preview changesets/<id>/discussion/<dir>/DISCUSSION.md.
+	mDir := newFileListModelWith(t, map[string]string{
+		"internal/app/service.go": "package app\n",
+	})
+	mDir.width, mDir.height = 140, 24
+	mDir.previewOn = true
+	dirDisc, _, err := mDir.sess.Changeset().EnsureFileDiscussion(mDir.sess.Repo(), "internal/app/")
+	if err != nil {
+		t.Fatalf("EnsureFileDiscussion(internal/app/): %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(mDir.sess.Repo().Dir, dirDisc),
+		[]byte("# Discussion: internal/app/\n\nPackage-level note.\n"), 0o644); err != nil {
+		t.Fatalf("write dir discussion: %v", err)
+	}
+	for i, r := range mDir.fileRows() {
+		if r.kind == rowDir && r.path == "internal/app/" {
+			mDir = focusOnRow(t, mDir, i)
+			break
+		}
+	}
+	mDir = askPreview(t, mDir)
+	mDir = paneKey(t, mDir, runeKey('C'))
+	if !mDir.previewDiscussion || mDir.previewPath != dirDisc {
+		t.Fatalf("C on directory row gave discussion=%v path=%q, want %q", mDir.previewDiscussion, mDir.previewPath, dirDisc)
+	}
+	if view := docView(mDir); !strings.Contains(view, "Package-level note.") {
+		t.Errorf("directory discussion preview missing prose:\n%s", view)
 	}
 }

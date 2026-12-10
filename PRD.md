@@ -589,17 +589,23 @@ because a person who committed a template expects their template; and `{{slug}}`
 changeset id, the same token `ABOUT.md` scaffolds use. The template is a working-tree file, so `init`
 never commits it.
 
-### Per-file discussions
+### Mirrored file and directory discussions
 
-When a conversation belongs to one file, both parties can target a mirrored file under
-`changesets/<changeset>/discussion/<path>.md` — for example
-`changesets/booking-transaction/discussion/src/service.ts.md`. Keeping per-file notes under
-`discussion/` avoids collisions with `ABOUT.md`, `DISCUSSION.md`, and `CHANGESET.yaml` for files at
-the repository root. Passing a repository-relative path to `git pair review discussion <path>` or
-`git pair change discussion <path>` creates (from `# Discussion: <path>` or
-`.git-pair/file-discussion-template.md`, expanding `{{slug}}` and `{{path}}`) and opens or reports
-that file. Per-file discussions follow the same non-blocking survival rule and diff-identity
-exclusion as `DISCUSSION.md`.
+When a conversation belongs to one file or directory, both parties can target a mirrored file under
+`changesets/<changeset>/discussion/`:
+
+- file `src/service.ts` → `changesets/<changeset>/discussion/src/service.ts.md`
+- directory `src/` → `changesets/<changeset>/discussion/src/DISCUSSION.md`
+
+Keeping mirrored notes under `discussion/` avoids collisions with `ABOUT.md`, `DISCUSSION.md`, and
+`CHANGESET.yaml` for root-level files, and appending `.md` for file targets means a file named
+`src/DISCUSSION.md` mirrors to `discussion/src/DISCUSSION.md.md` without colliding with the
+directory's own `discussion/src/DISCUSSION.md`. Passing a repository-relative file or directory path
+to `git pair review discussion <path>` or `git pair change discussion <path>` creates (from
+`# Discussion: <path>` or `.git-pair/file-discussion-template.md`, expanding `{{slug}}` and
+`{{path}}`) and opens or reports that file; an existing directory without a trailing slash is
+normalized to `<dir>/`. Mirrored discussions follow the same non-blocking survival rule and
+diff-identity exclusion as `DISCUSSION.md`.
 
 ### No resolution state
 
@@ -3204,10 +3210,10 @@ d        open the difftool for the selected row: for a file, or for a directory 
          with a note naming the reason
 e        open the selected row in the editor, whatever the span did; on a document row whose file
          is not there yet, write the scaffold first
-D        create (when absent) and open the selected file's mirrored discussion at
-         changesets/<id>/discussion/<path>.md in the editor
-C        toggle previewing the selected file's mirrored discussion in the right pane (or overlay)
-         without leaving the TUI; also works while focused in the preview pane or overlay
+D        create (when absent) and open the selected file or directory's mirrored discussion at
+         changesets/<id>/discussion/<path>.md (or <dir>/DISCUSSION.md) in the editor
+C        toggle previewing the selected file or directory's mirrored discussion in the right pane
+         (or overlay) without leaving the TUI; also works while focused in the preview pane or overlay
 ?        hide or show the bottom shortcut bar, reclaiming its rows while still surfacing status
          messages, drift warnings and the submit prompt; persisted in ~/.config/git-pair/tui.json
          (honouring XDG_CONFIG_HOME)

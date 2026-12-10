@@ -132,7 +132,7 @@ func TestWheelReadsOneNotchOnce(t *testing.T) {
 	}
 }
 
-func TestWheelOverLeftColumnScrollsFileNavAndClampsCursor(t *testing.T) {
+func TestWheelOverLeftColumnScrollsViewportWithoutMovingCursorAndNavSnapsBack(t *testing.T) {
 	m := manyFileModel(t, 40)
 	m.width, m.height = 140, 24
 	m.previewOn = true
@@ -148,40 +148,45 @@ func TestWheelOverLeftColumnScrollsFileNavAndClampsCursor(t *testing.T) {
 	treeY := m.boxHeight() + 2
 	origPath := m.previewPath
 
-	// One notch down over the file nav scrolls the viewport by wheelStep without moving a cursor
-	// that is already inside the visible window (so the preview does not flicker).
+	// Scrolling down past the cursor moves only the visible rows; cursor and preview stay pinned.
 	m = rollAt(t, m, tea.MouseButtonWheelDown, leftX, treeY)
-	if m.scroll != wheelStep {
-		t.Errorf("one notch down over file nav scrolled to %d, want %d", m.scroll, wheelStep)
+	m = rollAt(t, m, tea.MouseButtonWheelDown, leftX, treeY)
+	if m.scroll != 2*wheelStep {
+		t.Errorf("two notches down scrolled to %d, want %d", m.scroll, 2*wheelStep)
 	}
 	if m.cursor != 4 {
-		t.Errorf("cursor moved to %d while still inside [%d, %d)", m.cursor, m.scroll, m.scroll+m.filesWindow())
+		t.Errorf("cursor moved to %d while wheel-scrolling viewport, want it fixed at 4", m.cursor)
 	}
 	if m.previewOffset != 0 {
 		t.Errorf("wheel over file nav moved previewOffset to %d, want 0", m.previewOffset)
 	}
 	if m.previewPath != origPath {
-		t.Errorf("previewPath changed from %q to %q while cursor stayed visible", origPath, m.previewPath)
+		t.Errorf("previewPath changed from %q to %q while wheel-scrolling file nav", origPath, m.previewPath)
 	}
+	// View renders cleanly even when m.cursor is scrolled off-screen.
+	assertFrameFits(t, m)
 
-	// Scrolling further pushes the old cursor above the window, so the cursor clamps into view
-	// and the preview updates to follow the newly visible cursor row.
-	m = rollAt(t, m, tea.MouseButtonWheelDown, leftX, treeY)
-	if m.scroll != 2*wheelStep {
-		t.Errorf("two notches down scrolled to %d, want %d", m.scroll, 2*wheelStep)
-	}
-	if m.cursor != m.scroll {
-		t.Errorf("cursor = %d, want it clamped to top of viewport %d", m.cursor, m.scroll)
-	}
-
-	// Scrolling to the bottom clamps at maxScroll, and scrolling back up returns to 0.
+	// Scrolling all the way to the bottom clamps at maxScroll and still leaves cursor at 4.
 	maxScroll := m.metaStart - m.filesWindow()
 	for range maxScroll + 10 {
 		m = rollAt(t, m, tea.MouseButtonWheelDown, leftX, treeY)
 	}
-	if m.scroll != maxScroll {
-		t.Errorf("scrolled to %d, want clamp at %d", m.scroll, maxScroll)
+	if m.scroll != maxScroll || m.cursor != 4 || m.previewPath != origPath {
+		t.Errorf("at bottom: scroll=%d (want %d), cursor=%d (want 4), preview=%q (want %q)",
+			m.scroll, maxScroll, m.cursor, m.previewPath, origPath)
 	}
+
+	// A keyboard navigation event snaps the viewport back to the cursor (and advances it).
+	snapped := pressRune(m, 'j')
+	if snapped.cursor != 5 {
+		t.Errorf("after j, cursor = %d, want 5", snapped.cursor)
+	}
+	if snapped.cursor < snapped.scroll || snapped.cursor >= snapped.scroll+snapped.filesWindow() {
+		t.Errorf("after j, viewport [%d, %d) did not snap back to cursor %d",
+			snapped.scroll, snapped.scroll+snapped.filesWindow(), snapped.cursor)
+	}
+
+	// Scrolling back up from bottom reaches 0 cleanly.
 	for range maxScroll + 10 {
 		m = rollAt(t, m, tea.MouseButtonWheelUp, leftX, treeY)
 	}

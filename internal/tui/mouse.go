@@ -74,8 +74,9 @@ const wheelStep = 3
 // handleWheel routes one notch of the mouse wheel by pointer position: over the preview column
 // (or anywhere in the full-screen diff overlay) it scrolls the diff; over the left column (or
 // anywhere when no preview pane is drawn) it scrolls the changeset box when the pointer is over
-// an overflowing box, and otherwise scrolls the file nav viewport while keeping the cursor
-// clamped inside the visible window so scrolling does not flicker the preview unnecessarily.
+// an overflowing box, and otherwise scrolls only the visible rows of the file nav while leaving
+// the cursor and preview in place. The next keyboard navigation event snaps the viewport back to
+// the cursor, so a reviewer can preview one file while scrolling the list to get a lay of the land.
 //
 // Nothing else reads the mouse. A click changes no review state, so a reviewer can rest a finger
 // on the button without wondering what the screen is about to mark.
@@ -134,8 +135,9 @@ func (m reviewModel) boxHeight() int {
 	return h
 }
 
-// scrollFiles shifts the file tree viewport by step rows in direction dir, clamping the cursor
-// into the visible window only when the scroll would otherwise push it off-screen.
+// scrollFiles shifts only the file tree viewport by step rows in direction dir, leaving m.cursor
+// where it is so the preview stays pinned while the reviewer scans the rest of the tree. Any
+// subsequent keyboard navigation event runs clamp() and snaps the viewport back to m.cursor.
 func (m *reviewModel) scrollFiles(dir, step int) {
 	total := m.metaStart
 	win := m.filesWindow()
@@ -153,16 +155,10 @@ func (m *reviewModel) scrollFiles(dir, step int) {
 		next = 0
 	}
 	m.scroll = next
-	if m.cursor < m.scroll {
-		m.cursor = m.scroll
-	}
-	if m.cursor >= m.scroll+win {
-		m.cursor = m.scroll + win - 1
-	}
 }
 
-// scrollMeta shifts the changeset box viewport by step rows in direction dir, clamping its
-// cursor into the visible window the same way scrollFiles does.
+// scrollMeta shifts only the changeset box viewport by step rows in direction dir, leaving
+// m.metaCursor in place the same way scrollFiles leaves m.cursor in place.
 func (m *reviewModel) scrollMeta(dir, step int) {
 	start, end := m.metaStart, len(m.rows)
 	win := m.metaWindow()
@@ -180,12 +176,6 @@ func (m *reviewModel) scrollMeta(dir, step int) {
 		next = start
 	}
 	m.metaScroll = next
-	if m.metaCursor < m.metaScroll {
-		m.metaCursor = m.metaScroll
-	}
-	if m.metaCursor >= m.metaScroll+win {
-		m.metaCursor = m.metaScroll + win - 1
-	}
 }
 
 // enableWheel asks bubbletea to start reporting the wheel again. A handoff is why this exists:

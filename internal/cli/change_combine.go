@@ -183,9 +183,10 @@ func runChangeCombine(ctx context.Context, a *app, opts *combineOptions) error {
 			if trimmed == "" {
 				continue
 			}
+			relInVanishing := strings.TrimPrefix(found[target], filepath.ToSlash(vanishing.Dir)+"/")
 			fileDiscussions = append(fileDiscussions, archivedFileDiscussion{
 				target:      target,
-				archivePath: filepath.ToSlash(filepath.Join(archive, changeset.DiscussionDir, target+".md")),
+				archivePath: filepath.ToSlash(filepath.Join(archive, relInVanishing)),
 				body:        trimmed,
 			})
 		}

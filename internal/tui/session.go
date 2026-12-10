@@ -159,6 +159,10 @@ type Session struct {
 	trunk   changeset.DefaultBranchRef
 	current span.Span
 	files   []File
+	// discussions holds the mirrored file and directory discussions discovered under
+	// changesets/<id>/discussion/ on the most recent scan, keyed by repo-relative target
+	// (files without a trailing slash, directories with one).
+	discussions map[string]string
 
 	// submit is the caller's one submission path, kept beside the session that carries the changeset it
 	// acts on. See Options.Submit for why the screen does not submit for itself.
@@ -320,6 +324,7 @@ func (s *Session) scan(ctx context.Context, sp span.Span) error {
 	read := 0
 	work := s.readWorkingTree(ctx, sp)
 	discussions, _ := s.cs.FileDiscussions(s.repo)
+	s.discussions = discussions
 	inSpan := make(map[string]bool, len(names))
 	for _, name := range names {
 		key := keys[name]
@@ -752,8 +757,12 @@ func (s *Session) AboutPath() string { return s.cs.AboutPath() }
 // the row whether or not the file exists, so this is asked for before the file is ever written.
 func (s *Session) DiscussionPath() string { return s.cs.DiscussionPath() }
 
-// FileDiscussionPath maps a repository-relative file path to its mirrored discussion file
-// under changesets/<id>/discussion/<path>.md.
+// Discussions returns the mirrored file and directory discussions discovered in the
+// working tree on the last scan, keyed by repo-relative target path.
+func (s *Session) Discussions() map[string]string { return s.discussions }
+
+// FileDiscussionPath maps a repository-relative file or directory path to its mirrored
+// discussion file under changesets/<id>/discussion/.
 func (s *Session) FileDiscussionPath(path string) (string, error) {
 	return s.cs.FileDiscussionPath(path)
 }

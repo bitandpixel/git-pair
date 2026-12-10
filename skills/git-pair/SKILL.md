@@ -112,19 +112,20 @@ own, so fill in whatever headings `ABOUT.md` actually has rather than the list a
 still holding its scaffold is the most common cause of a confused reviewer, and `change ready` says so
 on stderr.
 
-Answer reviewers in `DISCUSSION.md` under `changesets/<id>/`, or in a mirrored per-file discussion
-at `changesets/<id>/discussion/<path>.md` when the conversation is targeted to one file. Both are
-plain Markdown written by both sides, with no schema — your own headings, your own level, your own
-shape of reply — and nothing parses them. A reply is an appended section, and it names who is
-answering — `### Response` under the reviewer's heading is enough — because the two voices sit in
-one file, and git history, which does record who wrote each line and in what order, is not what a
-reader of the file sees. Initialize either file from its template with
-`git pair change discussion [path]` when it does not exist yet: it is not scaffolded by
-`git pair init`, because empty conversation files in every changeset are bloat. A team that wants a
-shape for the conversation commits `.git-pair/discussion-template.md` (or
-`.git-pair/file-discussion-template.md` for per-file discussions, where `{{path}}` names the file),
-read by the same rules as `.git-pair/about-template.md`. `ABOUT.md` may be commented on by the
-reviewer, but it is not where a conversation happens: it describes the change.
+Answer reviewers in `DISCUSSION.md` under `changesets/<id>/`, or in a mirrored discussion under
+`changesets/<id>/discussion/` (`discussion/<path>.md` for a file, `discussion/<dir>/DISCUSSION.md`
+for a directory) when the conversation is targeted to one path. Both are plain Markdown written by
+both sides, with no schema — your own headings, your own level, your own shape of reply — and
+nothing parses them. A reply is an appended section, and it names who is answering — `### Response`
+under the reviewer's heading is enough — because the two voices sit in one file, and git history,
+which does record who wrote each line and in what order, is not what a reader of the file sees.
+Initialize any of these files from its template with `git pair change discussion [path]` when it
+does not exist yet: none are scaffolded by `git pair init`, because empty conversation files in
+every changeset are bloat. A team that wants a shape for the conversation commits
+`.git-pair/discussion-template.md` (or `.git-pair/file-discussion-template.md` for mirrored
+discussions, where `{{path}}` names the target), read by the same rules as
+`.git-pair/about-template.md`. `ABOUT.md` may be commented on by the reviewer, but it is not where a
+conversation happens: it describes the change.
 
 ## Reading a review that just arrived
 

@@ -1313,21 +1313,15 @@ func difftoolHead(sp span.Span) string {
 	return ""
 }
 
-// openSelectedFileDiscussion is `D` on a file row: create (when absent) and open its mirrored
-// discussion file at changesets/<id>/discussion/<path>.md in $EDITOR.
+// openSelectedFileDiscussion is `D` on a file or directory row: create (when absent) and open its
+// mirrored discussion at changesets/<id>/discussion/<path>.md (for a file) or
+// changesets/<id>/discussion/<dir>/DISCUSSION.md (for a directory) in $EDITOR.
 func (m reviewModel) openSelectedFileDiscussion() (tea.Model, tea.Cmd) {
 	if m.listOnly() {
 		return m, nil
 	}
 	r, _, ok := m.activeRow()
-	if !ok {
-		return m, nil
-	}
-	if r.kind == rowDir {
-		m.setRefusal(r.name + " is a directory \u2014 D opens a file's discussion")
-		return m, nil
-	}
-	if r.kind != rowFile {
+	if !ok || !inFileBlock(r.kind) {
 		return m, nil
 	}
 	return m.openFileDiscussion(r.path)
@@ -1353,14 +1347,14 @@ func (m reviewModel) openFileDiscussion(sourcePath string) (tea.Model, tea.Cmd) 
 	return m.openPathNoted(relPath, note)
 }
 
-// toggleFileDiscussionPreview is `C`: switch the preview pane (or overlay) between a file's
-// diff/content and its mirrored discussion document without leaving the TUI.
+// toggleFileDiscussionPreview is `C`: switch the preview pane (or overlay) between a file or
+// directory's diff/content and its mirrored discussion document without leaving the TUI.
 func (m reviewModel) toggleFileDiscussionPreview() (tea.Model, tea.Cmd) {
 	var sourcePath string
 	if m.previewHasFocus() || m.mode == modePreview {
 		sourcePath = m.previewSourcePath
 		if sourcePath == "" {
-			m.setRefusal("no file on show \u2014 C previews a file's discussion")
+			m.setRefusal("no file or directory on show \u2014 C previews a mirrored discussion")
 			return m, nil
 		}
 	} else {
@@ -1368,14 +1362,7 @@ func (m reviewModel) toggleFileDiscussionPreview() (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		r, _, ok := m.activeRow()
-		if !ok {
-			return m, nil
-		}
-		if r.kind == rowDir {
-			m.setRefusal(r.name + " is a directory \u2014 C previews a file's discussion")
-			return m, nil
-		}
-		if r.kind != rowFile {
+		if !ok || !inFileBlock(r.kind) {
 			return m, nil
 		}
 		sourcePath = r.path
@@ -2267,7 +2254,7 @@ func (m *reviewModel) buildRows() {
 	// The tree is rebuilt from the flat list on every refresh, which is what keeps a directory's
 	// counts honest: they are a fact about the files under it, re-read rather than remembered.
 	var rows []row
-	for _, e := range flattenTree(files, m.folded) {
+	for _, e := range flattenTreeWithDiscussions(files, m.folded, m.sess.Discussions()) {
 		if e.dir {
 			rows = append(rows, row{kind: rowDir, path: e.path, name: e.name, depth: e.depth,
 				file: -1, total: e.total, marked: e.marked, dirty: e.dirty, hasDiscussion: e.hasDiscussion})
@@ -2867,6 +2854,11 @@ func (m reviewModel) previewRowTarget() (previewKind, string, bool) {
 		}
 		return previewDiff, r.path, true
 	case rowDir:
+		if m.previewDiscussion && m.previewSourcePath == r.path {
+			if discPath, err := m.sess.FileDiscussionPath(r.path); err == nil {
+				return previewDocument, discPath, true
+			}
+		}
 		return previewDiff, r.path, true
 	case rowAbout, rowDiscussion:
 		return previewDocument, r.path, true
@@ -3206,12 +3198,12 @@ func (m reviewModel) rule() string {
 func (m *reviewModel) syncPreviewSource() {
 	if r, _, ok := m.activeRow(); ok {
 		switch r.kind {
-		case rowFile:
+		case rowFile, rowDir:
 			if m.previewSourcePath != r.path {
 				m.previewDiscussion = false
 				m.previewSourcePath = r.path
 			}
-		case rowDir, rowAbout, rowDiscussion:
+		case rowAbout, rowDiscussion:
 			m.previewDiscussion = false
 			m.previewSourcePath = ""
 		}

@@ -452,16 +452,17 @@ the change: the author writes it, the reviewer edits it, and edits committed by 
 submission are high-level feedback — high-level enough that they do not block a merge, and
 blocking enough that `change ready` refuses until the author settles them (PRD §19.5).
 `changesets/<changeset>/DISCUSSION.md` is where changeset-wide conversation lives, and
-`changesets/<changeset>/discussion/<path>.md` holds targeted per-file discussion mirroring any
-repository path (for example `changesets/<changeset>/discussion/src/service.ts.md`). Both are plain
-Markdown with no schema — the headings, their level, and the shape of a reply belong to the people
-having the conversation, and nothing parses them. `git pair review discussion [path]` opens the file
-in the editor and `git pair change discussion [path]` creates it without a terminal (omitting `path`
-targets `DISCUSSION.md`); either writes the scaffold when the file is absent. Replies are appended
-sections and git history supplies authorship and order. A team that wants a shape for the
-conversation commits `.git-pair/discussion-template.md` (or `.git-pair/file-discussion-template.md`
-for per-file discussions, where `{{path}}` expands to the target file), read by the same three rules
-as `.git-pair/about-template.md`.
+`changesets/<changeset>/discussion/` holds targeted mirrored discussions for individual files
+(`discussion/<path>.md`, e.g. `discussion/src/service.ts.md`) and directories
+(`discussion/<dir>/DISCUSSION.md`, e.g. `discussion/src/DISCUSSION.md`). Both are plain Markdown with
+no schema — the headings, their level, and the shape of a reply belong to the people having the
+conversation, and nothing parses them. `git pair review discussion [path]` opens the file in the
+editor and `git pair change discussion [path]` creates it without a terminal (omitting `path` targets
+`DISCUSSION.md`); either writes the scaffold when the file is absent. Replies are appended sections
+and git history supplies authorship and order. A team that wants a shape for the conversation commits
+`.git-pair/discussion-template.md` (or `.git-pair/file-discussion-template.md` for mirrored
+discussions, where `{{path}}` expands to the target path), read by the same three rules as
+`.git-pair/about-template.md`.
 
 **Markers are commits.** `ready` and a review outcome are commits, not state variables:
 
@@ -1705,29 +1706,30 @@ stderr so stdout stays pipeable.
 
 The wheel scrolls whichever column the pointer stands over, when the terminal is willing to report
 it: over the preview column (or anywhere in the full-screen overlay) it scrolls the diff, and over
-the left column (or anywhere when no preview pane is drawn) it scrolls the file nav viewport (or an
-overflowing changeset box), keeping the cursor clamped into view so scrolling does not flicker the
-preview unnecessarily. The session asks for wheel events on the strength of `git-pair.mouse`, which
-is on unless you turn it off with `git config git-pair.mouse false` — the cost is not nothing, since
-a terminal reporting the wheel to the program stops using click-drag to select text until you hold
-Shift. Two facts about where the wheel comes from are worth knowing before concluding the setting
-did nothing. Under tmux, wheel events reach a program only with `set -g mouse on`; and tmux hands
-the wheel to whatever is on the alternate screen, which is where a session lives, so a program that
-never asked for the mouse is not preserving your scrollback, it is dropping the events. Inside an
-editor or difftool a handoff opened, scrolling is that program's own decision: git-pair releases the
-mouse before the child starts and asks for it back when the child exits, and vim rolls its windows
-only with `set mouse=a` set in vim.
+the left column (or anywhere when no preview pane is drawn) it scrolls only the visible rows of the
+file nav (or an overflowing changeset box) while leaving the cursor and preview in place so you can
+preview one file and scan the rest of the tree at the same time — the next keyboard navigation event
+snaps the viewport back to the cursor. The session asks for wheel events on the strength of
+`git-pair.mouse`, which is on unless you turn it off with `git config git-pair.mouse false` — the cost
+is not nothing, since a terminal reporting the wheel to the program stops using click-drag to select
+text until you hold Shift. Two facts about where the wheel comes from are worth knowing before
+concluding the setting did nothing. Under tmux, wheel events reach a program only with
+`set -g mouse on`; and tmux hands the wheel to whatever is on the alternate screen, which is where a
+session lives, so a program that never asked for the mouse is not preserving your scrollback, it is
+dropping the events. Inside an editor or difftool a handoff opened, scrolling is that program's own
+decision: git-pair releases the mouse before the child starts and asks for it back when the child
+exits, and vim rolls its windows only with `set mouse=a` set in vim.
 
 Press `?` in the TUI to hide or show the bottom shortcut bar. Hiding it reclaims those rows for the
 file list and preview while still surfacing status messages, drift warnings, and the submit prompt
 whenever they are active. The choice persists across repositories in `~/.config/git-pair/tui.json`
 (or `$XDG_CONFIG_HOME/git-pair/tui.json` when `XDG_CONFIG_HOME` is set).
 
-In the file tree, files with a mirrored discussion under `changesets/<id>/discussion/<path>.md` wear
-a `¶` indicator (and folded directories bubble it up when any file inside them has one). Press `D`
-on a file row to create or open its mirrored discussion in `$EDITOR`, and `C` (in the file tree, the
-preview pane, or the full-screen overlay) to toggle previewing that file's discussion in the right
-pane without leaving the screen.
+In the file tree, files and directories with a mirrored discussion under
+`changesets/<id>/discussion/` wear a `¶` indicator (and folded directories also bubble it up when any
+file or subdirectory inside them has one). Press `D` on a file or directory row to create or open its
+mirrored discussion in `$EDITOR`, and `C` (in the file tree, the preview pane, or the full-screen
+overlay) to toggle previewing that mirrored discussion in the right pane without leaving the screen.
 
 `git pair review` is an orchestration screen, not an editor (`git pair review open` is the same command
 under a longer name). What the review is made of is at the top, the changed files and their marks below it,

@@ -196,6 +196,9 @@ func TestFileDiscussionPathMirrorsRepoPath(t *testing.T) {
 		{"./src/service.ts", "changesets/booking/discussion/src/service.ts.md"},
 		{"README.md", "changesets/booking/discussion/README.md.md"},
 		{"ABOUT.md", "changesets/booking/discussion/ABOUT.md.md"},
+		{"internal/tui/", "changesets/booking/discussion/internal/tui/DISCUSSION.md"},
+		{"./src/", "changesets/booking/discussion/src/DISCUSSION.md"},
+		{"internal/tui/DISCUSSION.md", "changesets/booking/discussion/internal/tui/DISCUSSION.md.md"},
 	}
 	for _, tc := range cases {
 		got, err := cs.FileDiscussionPath(tc.target)
@@ -211,14 +214,57 @@ func TestFileDiscussionPathMirrorsRepoPath(t *testing.T) {
 		"",
 		"   ",
 		".",
+		"./",
 		"..",
 		"../outside.go",
 		"/etc/passwd",
 		"changesets/booking/discussion/src/service.ts.md",
+		"changesets/booking/discussion/src/",
 	} {
 		if got, err := cs.FileDiscussionPath(bad); err == nil {
 			t.Errorf("FileDiscussionPath(%q) succeeded with %q, want refusal", bad, got)
 		}
+	}
+}
+
+func TestEnsureDirectoryDiscussionResolvesExistingDirAndRoundTrips(t *testing.T) {
+	f := gittest.New(t)
+	f.Commit("seed", gittest.WithFiles(map[string]string{
+		"internal/tui/mouse.go":      "package tui\n",
+		"internal/tui/DISCUSSION.md": "# Repo file\n",
+	}))
+	repo := &git.Repo{Dir: f.Dir()}
+	cs := changeset.Changeset{Slug: "booking", Dir: filepath.Join("changesets", "booking")}
+
+	// Passing an existing directory without a trailing slash promotes it to a directory target.
+	dirPath, created, err := cs.EnsureFileDiscussion(repo, "internal/tui")
+	if err != nil || !created {
+		t.Fatalf("EnsureFileDiscussion(dir): path=%q created=%v err=%v", dirPath, created, err)
+	}
+	wantDir := "changesets/booking/discussion/internal/tui/DISCUSSION.md"
+	if dirPath != wantDir {
+		t.Errorf("dir discussion path = %q, want %q", dirPath, wantDir)
+	}
+	if got, want := f.Read(dirPath), "# Discussion: internal/tui/\n"; got != want {
+		t.Errorf("dir scaffold = %q, want %q", got, want)
+	}
+
+	// A file literally named internal/tui/DISCUSSION.md mirrors to DISCUSSION.md.md without colliding.
+	filePath, created, err := cs.EnsureFileDiscussion(repo, "internal/tui/DISCUSSION.md")
+	if err != nil || !created {
+		t.Fatalf("EnsureFileDiscussion(file DISCUSSION.md): path=%q created=%v err=%v", filePath, created, err)
+	}
+	wantFile := "changesets/booking/discussion/internal/tui/DISCUSSION.md.md"
+	if filePath != wantFile {
+		t.Errorf("file discussion path = %q, want %q", filePath, wantFile)
+	}
+
+	found, err := cs.FileDiscussions(repo)
+	if err != nil {
+		t.Fatalf("FileDiscussions: %v", err)
+	}
+	if len(found) != 2 || found["internal/tui/"] != wantDir || found["internal/tui/DISCUSSION.md"] != wantFile {
+		t.Errorf("FileDiscussions = %v, want separate entries for dir and file", found)
 	}
 }
 

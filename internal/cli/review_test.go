@@ -812,6 +812,14 @@ func TestFileLevelDiscussionCLIAndNonBlockingSurvival(t *testing.T) {
 	wantReadme := filepath.ToSlash(filepath.Join("changesets", slug, "discussion", "README.md.md"))
 	mustContain(t, second.stdout, "Created "+wantReadme, "creating a mirrored discussion reports its path")
 
+	// Directories mirror to changesets/<id>/discussion/<dir>/DISCUSSION.md (with or without trailing slash).
+	dirOut := runIn(t, f.Dir(), "change", "discussion", "src", "--json").
+		mustSucceed(t, "change discussion src --json").json(t)
+	wantDir := filepath.ToSlash(filepath.Join("changesets", slug, "discussion", "src", "DISCUSSION.md"))
+	if dirOut["created"] != true || dirOut["discussion"] != wantDir || dirOut["target"] != "src/" {
+		t.Errorf("dir --json = %v, want created=true, discussion=%q, target=src/", dirOut, wantDir)
+	}
+
 	// A reviewer's text in a per-file discussion does not block `change ready`.
 	f.Commit("clean before ready", gittest.WithFile(wantPath, "# Discussion: src/service.ts\n"))
 	runIn(t, f.Dir(), "change", "ready").mustSucceed(t, "change ready")
