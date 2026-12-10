@@ -71,10 +71,11 @@ func ResolveMouse(ctx context.Context, repo *git.Repo) MouseSetting {
 // of context across the break the way a wheel notch does not.
 const wheelStep = 3
 
-// handleWheel moves the diff by one notch. The wheel belongs to the diff wherever the pointer is
-// standing — over the list column, over the divider, over the whole-screen overlay — because the
-// pane is the thing a reviewer scrolls while reading, and a pointer that has to be held over a
-// column to move it is a second thing to aim at.
+// handleWheel routes one notch of the mouse wheel by pointer position: over the preview column
+// (or anywhere in the full-screen diff overlay) it scrolls the diff; over the left column (or
+// anywhere when no preview pane is drawn) it scrolls the changeset box when the pointer is over
+// an overflowing box, and otherwise scrolls the file nav viewport while keeping the cursor
+// clamped inside the visible window so scrolling does not flicker the preview unnecessarily.
 //
 // Nothing else reads the mouse. A click changes no review state, so a reviewer can rest a finger
 // on the button without wondering what the screen is about to mark.
@@ -87,7 +88,7 @@ func (m reviewModel) handleWheel(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	// one of them. The wheel reports motion only under a held button, so a pointer dragged across
 	// the window cannot be the thing that clears it either.
 	m.count = 0
-	if !m.mouse.Report || !m.previewShowing() {
+	if !m.mouse.Report {
 		return m, nil
 	}
 	// One notch is one event on tmux and two on the terminals that report the release as well,
@@ -95,13 +96,96 @@ func (m reviewModel) handleWheel(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	if msg.Action != tea.MouseActionPress {
 		return m, nil
 	}
+	var dir int
 	switch msg.Button {
 	case tea.MouseButtonWheelUp:
-		return m.scrollPreview(-1, wheelStep)
+		dir = -1
 	case tea.MouseButtonWheelDown:
-		return m.scrollPreview(1, wheelStep)
+		dir = 1
+	default:
+		return m, nil
+	}
+
+	switch m.mode {
+	case modeSpan:
+		return m, nil
+	case modePreview:
+		return m.scrollPreview(dir, wheelStep)
+	case modeFiles, modeSubmit:
+		if m.paneWidth() > 0 && msg.X >= m.dividerAt() {
+			return m.scrollPreview(dir, wheelStep)
+		}
+		if msg.Y < m.boxHeight() && len(m.metaRows()) > m.metaWindow() {
+			m.scrollMeta(dir, wheelStep)
+			return m, nil
+		}
+		m.scrollFiles(dir, wheelStep)
+		return m, nil
 	}
 	return m, nil
+}
+
+// boxHeight is how many terminal rows the changeset box occupies at the top of the left column.
+func (m reviewModel) boxHeight() int {
+	h := 3 + len(m.visibleMeta())
+	if m.parentLine() != "" {
+		h++
+	}
+	return h
+}
+
+// scrollFiles shifts the file tree viewport by step rows in direction dir, clamping the cursor
+// into the visible window only when the scroll would otherwise push it off-screen.
+func (m *reviewModel) scrollFiles(dir, step int) {
+	total := m.metaStart
+	win := m.filesWindow()
+	if total <= win || win <= 0 {
+		return
+	}
+	if step < 1 {
+		step = 1
+	}
+	next := m.scroll + dir*step
+	if maxScroll := total - win; next > maxScroll {
+		next = maxScroll
+	}
+	if next < 0 {
+		next = 0
+	}
+	m.scroll = next
+	if m.cursor < m.scroll {
+		m.cursor = m.scroll
+	}
+	if m.cursor >= m.scroll+win {
+		m.cursor = m.scroll + win - 1
+	}
+}
+
+// scrollMeta shifts the changeset box viewport by step rows in direction dir, clamping its
+// cursor into the visible window the same way scrollFiles does.
+func (m *reviewModel) scrollMeta(dir, step int) {
+	start, end := m.metaStart, len(m.rows)
+	win := m.metaWindow()
+	if end-start <= win || win <= 0 {
+		return
+	}
+	if step < 1 {
+		step = 1
+	}
+	next := m.metaScroll + dir*step
+	if maxScroll := end - win; next > maxScroll {
+		next = maxScroll
+	}
+	if next < start {
+		next = start
+	}
+	m.metaScroll = next
+	if m.metaCursor < m.metaScroll {
+		m.metaCursor = m.metaScroll
+	}
+	if m.metaCursor >= m.metaScroll+win {
+		m.metaCursor = m.metaScroll + win - 1
+	}
 }
 
 // enableWheel asks bubbletea to start reporting the wheel again. A handoff is why this exists:

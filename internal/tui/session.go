@@ -47,6 +47,9 @@ type Options struct {
 	// setting it could not read. ResolveMouse reads it from the repository; the zero value leaves
 	// the wheel alone, which is what a caller that has not resolved it should get.
 	Mouse MouseSetting
+	// Prefs is where user-level TUI preferences (such as hiding the shortcut bar) are read from
+	// and saved to. Nil uses DefaultPrefsStore() (~/.config/git-pair/tui.json or $XDG_CONFIG_HOME).
+	Prefs *PrefsStore
 	// Submit records a review verdict and is supplied by the caller rather than performed here. The review
 	// screen and `git pair review submit` are two surfaces for one action, and a submission made here
 	// directly would be a second path past the reviewer's own `pre-submit` hooks — the failure mode being
@@ -106,6 +109,9 @@ type File struct {
 	// makes the pane ask git the other question about a file the reviewer created, and what sends Enter to
 	// the editor: the only other side of such a file is nothing.
 	Untracked bool
+	// HasDiscussion says a mirrored per-file discussion exists at
+	// changesets/<id>/discussion/<path>.md in the working tree.
+	HasDiscussion bool
 }
 
 // Change is what a review span did to one file, read from git's own `--name-status`.
@@ -313,6 +319,7 @@ func (s *Session) scan(ctx context.Context, sp span.Span) error {
 	files := make([]File, 0, len(names))
 	read := 0
 	work := s.readWorkingTree(ctx, sp)
+	discussions, _ := s.cs.FileDiscussions(s.repo)
 	inSpan := make(map[string]bool, len(names))
 	for _, name := range names {
 		key := keys[name]
@@ -328,9 +335,10 @@ func (s *Session) scan(ctx context.Context, sp span.Span) error {
 		}
 		inSpan[name] = true
 		files = append(files, File{Path: name, Key: key, Reviewed: marked,
-			Change: statuses[name].Change, MovedFrom: statuses[name].From, Dirty: work.dirty[name]})
+			Change: statuses[name].Change, MovedFrom: statuses[name].From, Dirty: work.dirty[name],
+			HasDiscussion: discussions[name] != ""})
 	}
-	s.files = append(files, workingOnlyFiles(work, inSpan)...)
+	s.files = append(files, workingOnlyFiles(work, inSpan, discussions)...)
 	s.marksRead = read
 	return nil
 }
@@ -345,13 +353,16 @@ func (s *Session) scan(ctx context.Context, sp span.Span) error {
 // The paths come out sorted because this list is what the tree flattens: `flattenTree` puts the files of one
 // directory in path order whether or not the span named them, so the two kinds of row make one tree rather
 // than two lists on one screen.
-func workingOnlyFiles(work workingPaths, inSpan map[string]bool) []File {
+func workingOnlyFiles(work workingPaths, inSpan map[string]bool, discussions map[string]string) []File {
 	var out []File
 	for path := range work.dirty {
 		if inSpan[path] {
 			continue
 		}
-		out = append(out, File{Path: path, Dirty: true, OutsideSpan: true, Untracked: work.untracked[path]})
+		out = append(out, File{
+			Path: path, Dirty: true, OutsideSpan: true, Untracked: work.untracked[path],
+			HasDiscussion: discussions[path] != "",
+		})
 	}
 	slices.SortFunc(out, func(a, b File) int { return strings.Compare(a.Path, b.Path) })
 	return out
@@ -740,6 +751,12 @@ func (s *Session) AboutPath() string { return s.cs.AboutPath() }
 // DiscussionPath is the changeset's DISCUSSION.md, relative to the repository root. The box lists
 // the row whether or not the file exists, so this is asked for before the file is ever written.
 func (s *Session) DiscussionPath() string { return s.cs.DiscussionPath() }
+
+// FileDiscussionPath maps a repository-relative file path to its mirrored discussion file
+// under changesets/<id>/discussion/<path>.md.
+func (s *Session) FileDiscussionPath(path string) (string, error) {
+	return s.cs.FileDiscussionPath(path)
+}
 
 // HasVersionAt reports whether path existed in rev. It is what separates a document the span
 // rewrote from one the span invented, which is the difference between a diff with two sides

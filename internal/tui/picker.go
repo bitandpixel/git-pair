@@ -343,6 +343,9 @@ func (m reviewModel) handleSpanKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case key.Type == tea.KeyRunes && firstRune(key) == 'r':
 		return m.startDrill(listRefs)
 
+	case key.Type == tea.KeyRunes && firstRune(key) == '?':
+		m.toggleHelp()
+		return m, nil
 	case key.Type == tea.KeyRunes && firstRune(key) == 'u':
 		if len(m.sess.Summary().Reviews) == 0 {
 			p.err = "this changeset has no review submissions, so there is nothing unreviewed to span"
@@ -626,6 +629,9 @@ func (m reviewModel) handleListKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case key.Type == tea.KeyRunes && firstRune(key) == '/':
 		// A fresh filter, as in less: the text you are replacing is the reason you typed `/`.
 		p.filtering, list.filter, list.sel = true, "", 0
+	case key.Type == tea.KeyRunes && firstRune(key) == '?':
+		m.toggleHelp()
+		return m, nil
 	case key.Type == tea.KeyEnter, key.Type == tea.KeySpace:
 		return m.pickFromList(list, visible)
 	case key.Type == tea.KeyDown, key.Type == tea.KeyRunes && firstRune(key) == 'j':

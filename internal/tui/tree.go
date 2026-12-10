@@ -44,6 +44,9 @@ type treeRow struct {
 	// is folded. Unfolded, the rows it would stand in for are on screen saying it themselves, and a mark
 	// repeated down a subtree is one more thing to look past to find the row that means it.
 	dirty bool
+	// hasDiscussion says a mirrored per-file discussion exists for this file, or — while folded — for
+	// at least one file under this directory.
+	hasDiscussion bool
 }
 
 // branch is a directory while the tree is being built: its subdirectories by name, and the
@@ -96,12 +99,13 @@ func (b *branch) walkChildren(prefix string, depth int, files []File, folded map
 	slices.Sort(names)
 	for _, name := range names {
 		sub, subPrefix, label := fold(b.subs[name], prefix+name+dirSep, name+dirSep)
-		total, marked, dirty := sub.count(files)
+		total, marked, dirty, discussions := sub.count(files)
 		*out = append(*out, treeRow{
 			path: subPrefix, name: label, depth: depth, dir: true, file: -1,
 			total: total, marked: marked,
-			// Only a folded directory wears this. Open, its own children are the answer.
-			dirty: folded[subPrefix] && dirty > 0,
+			// Only a folded directory wears these. Open, its own children are the answer.
+			dirty:         folded[subPrefix] && dirty > 0,
+			hasDiscussion: folded[subPrefix] && discussions > 0,
 		})
 		if folded[subPrefix] {
 			continue
@@ -119,6 +123,7 @@ func (b *branch) walkChildren(prefix string, depth int, files []File, folded map
 		*out = append(*out, treeRow{
 			path: files[idx].Path, name: baseName(files[idx].Path),
 			depth: depth, file: idx, dirty: files[idx].Dirty,
+			hasDiscussion: files[idx].HasDiscussion,
 		})
 	}
 }
@@ -145,7 +150,7 @@ func fold(b *branch, prefix, label string) (*branch, string, string) {
 // two count the span's files alone, so a directory holding only files the working tree put on the list says
 // nothing about what has been read; the third is what lets a folded directory say that something inside it
 // has been written to.
-func (b *branch) count(files []File) (total, marked, dirty int) {
+func (b *branch) count(files []File) (total, marked, dirty, discussions int) {
 	for _, idx := range b.files {
 		// A file the working tree put on the list is not part of what the span changed, so it is in none of
 		// the counts a reviewer reads as how much of the changeset they have read. It is still a file under
@@ -159,14 +164,18 @@ func (b *branch) count(files []File) (total, marked, dirty int) {
 		if files[idx].Dirty {
 			dirty++
 		}
+		if files[idx].HasDiscussion {
+			discussions++
+		}
 	}
 	for _, sub := range b.subs {
-		t, m, d := sub.count(files)
+		t, m, d, disc := sub.count(files)
 		total += t
 		marked += m
 		dirty += d
+		discussions += disc
 	}
-	return total, marked, dirty
+	return total, marked, dirty, discussions
 }
 
 // treeDirs is every directory the files sit under, each named with its trailing separator, sorted
