@@ -8,6 +8,9 @@ Three ergonomics improvements to the review workflow and TUI:
    CLI (`git pair review discussion [path]`, `git pair change discussion [path]`) and the TUI (`D` to create
    or edit in `$EDITOR`, `C` to preview in the right pane or overlay, and a `¶` indicator on files and folded
    directories that have notes).
+
+> would it practical and valuable to support this mirroring for directories as well?
+
 2. **Toggleable, user-persisted bottom shortcut bar** via `?` across the list, preview pane, overlay, and span
    picker. Hiding it reclaims the footer rows and rule while still surfacing active status messages, drift
    warnings, and the submit prompt, and persists across repositories in `~/.config/git-pair/tui.json`
@@ -15,6 +18,8 @@ Three ergonomics improvements to the review workflow and TUI:
 3. **Pointer-routed mouse wheel scrolling** for the file navigation column: scrolling over the left column
    (or anywhere when no preview pane is drawn) scrolls the file tree viewport (or an overflowing changeset
    box) while keeping the cursor clamped inside the visible window so scrolling does not flicker the preview.
+
+> could we instead have the cursor stay in place and only the files shown are scrolled? a nav event snaps it back to the cursor. this is helpful for previewing a file and then getting a lay of the land at the same time
 
 ## What changed
 
