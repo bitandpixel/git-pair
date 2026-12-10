@@ -182,3 +182,100 @@ func TestWriteDoesNotCreateTheDiscussionFile(t *testing.T) {
 		t.Errorf("init did not create ABOUT.md: %v", err)
 	}
 }
+
+// Per-file discussions mirror the repository-relative path under
+// changesets/<id>/discussion/<path>.md, so discussions on root files such as
+// ABOUT.md or README.md never collide with the changeset's own metadata files.
+func TestFileDiscussionPathMirrorsRepoPath(t *testing.T) {
+	cs := changeset.Changeset{Slug: "booking", Dir: filepath.Join("changesets", "booking")}
+	cases := []struct {
+		target string
+		want   string
+	}{
+		{"internal/tui/mouse.go", "changesets/booking/discussion/internal/tui/mouse.go.md"},
+		{"./src/service.ts", "changesets/booking/discussion/src/service.ts.md"},
+		{"README.md", "changesets/booking/discussion/README.md.md"},
+		{"ABOUT.md", "changesets/booking/discussion/ABOUT.md.md"},
+	}
+	for _, tc := range cases {
+		got, err := cs.FileDiscussionPath(tc.target)
+		if err != nil {
+			t.Fatalf("FileDiscussionPath(%q): %v", tc.target, err)
+		}
+		if got != tc.want {
+			t.Errorf("FileDiscussionPath(%q) = %q, want %q", tc.target, got, tc.want)
+		}
+	}
+
+	for _, bad := range []string{
+		"",
+		"   ",
+		".",
+		"..",
+		"../outside.go",
+		"/etc/passwd",
+		"changesets/booking/discussion/src/service.ts.md",
+	} {
+		if got, err := cs.FileDiscussionPath(bad); err == nil {
+			t.Errorf("FileDiscussionPath(%q) succeeded with %q, want refusal", bad, got)
+		}
+	}
+}
+
+func TestEnsureFileDiscussionWritesOnceUsesTemplateAndListsFiles(t *testing.T) {
+	f := gittest.New(t)
+	f.Commit("seed", gittest.WithFile("src/service.ts", "export {}\n"))
+	repo := &git.Repo{Dir: f.Dir()}
+	cs := changeset.Changeset{Slug: "booking", Dir: filepath.Join("changesets", "booking")}
+
+	path, created, err := cs.EnsureFileDiscussion(repo, "src/service.ts")
+	if err != nil {
+		t.Fatalf("EnsureFileDiscussion: %v", err)
+	}
+	if !created {
+		t.Error("first EnsureFileDiscussion reported an existing file")
+	}
+	wantPath := "changesets/booking/discussion/src/service.ts.md"
+	if path != wantPath {
+		t.Errorf("path = %q, want %q", path, wantPath)
+	}
+	if got, want := f.Read(path), "# Discussion: src/service.ts\n"; got != want {
+		t.Errorf("scaffold = %q, want %q", got, want)
+	}
+
+	body := "# Discussion: src/service.ts\n\n## Locking\n\nTake the lock inside the transaction.\n"
+	f.Write(path, body)
+
+	path2, created2, err := cs.EnsureFileDiscussion(repo, "src/service.ts")
+	if err != nil {
+		t.Fatalf("second EnsureFileDiscussion: %v", err)
+	}
+	if created2 || path2 != wantPath {
+		t.Errorf("second call = (%q, %v), want (%q, false)", path2, created2, wantPath)
+	}
+	if got := f.Read(path); got != body {
+		t.Errorf("second EnsureFileDiscussion overwrote content:\n%s", got)
+	}
+
+	// Repository template overrides built-in and expands both {{slug}} and {{path}}.
+	f.Write(changeset.FileDiscussionTemplateFile, "# {{slug}} — {{path}}\n\n## Notes\n")
+	path3, created3, err := cs.EnsureFileDiscussion(repo, "cmd/main.go")
+	if err != nil {
+		t.Fatalf("EnsureFileDiscussion with template: %v", err)
+	}
+	if !created3 {
+		t.Error("third EnsureFileDiscussion reported existing")
+	}
+	if got, want := f.Read(path3), "# booking — cmd/main.go\n\n## Notes\n"; got != want {
+		t.Errorf("templated scaffold = %q, want %q", got, want)
+	}
+
+	// FileDiscussions lists every mirrored file discussion in the changeset.
+	found, err := cs.FileDiscussions(repo)
+	if err != nil {
+		t.Fatalf("FileDiscussions: %v", err)
+	}
+	if len(found) != 2 || found["src/service.ts"] != wantPath || found["cmd/main.go"] != path3 {
+		t.Errorf("FileDiscussions = %v, want entries for src/service.ts and cmd/main.go", found)
+	}
+}

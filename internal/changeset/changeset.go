@@ -21,10 +21,15 @@ const Root = "changesets"
 const (
 	MetadataFile = "CHANGESET.yaml"
 	AboutFile    = "ABOUT.md"
-	// DiscussionFile is where the review conversation is written. It is one file
-	// rather than one file per subject, and its contents have no schema: headings,
-	// levels, and the shape of a reply belong to the people having the conversation.
+	// DiscussionFile is where the changeset-wide review conversation is written.
+	// It has no schema: headings, levels, and the shape of a reply belong to the
+	// people having the conversation.
 	DiscussionFile = "DISCUSSION.md"
+	// DiscussionDir holds per-file review discussions mirroring repository paths:
+	// changesets/<id>/discussion/<path>.md. Keeping them under their own
+	// subdirectory avoids collisions with ABOUT.md, DISCUSSION.md, and
+	// CHANGESET.yaml for files at the repository root.
+	DiscussionDir = "discussion"
 )
 
 // AboutTemplateFile is the repository's own ABOUT.md scaffold, named from the
@@ -40,10 +45,19 @@ const AboutTemplateFile = ".git-pair/about-template.md"
 // conversation shaped — an entry level, an author prefix, a standing question.
 const DiscussionTemplateFile = ".git-pair/discussion-template.md"
 
+// FileDiscussionTemplateFile is the repository's own scaffold for per-file
+// discussions under changesets/<id>/discussion/<path>.md, read by the same rules as
+// DiscussionTemplateFile. Both {{slug}} and {{path}} are expanded.
+const FileDiscussionTemplateFile = ".git-pair/file-discussion-template.md"
+
 // AboutSlugToken is the placeholder a scaffold uses for the changeset id. A printf
 // verb would do the same job and read worse: the file is Markdown a person also
 // reads, and `%s` in a heading looks like a mistake someone left behind.
 const AboutSlugToken = "{{slug}}"
+
+// FilePathToken is the placeholder a per-file discussion scaffold uses for the
+// repository-relative path being discussed.
+const FilePathToken = "{{path}}"
 
 // Errors callers branch on.
 var (
@@ -1077,4 +1091,136 @@ func ResolveDiscussionTemplate(repo *git.Repo, slug string) (string, error) {
 		return DiscussionTemplate(slug), nil
 	}
 	return strings.ReplaceAll(string(data), AboutSlugToken, slug), nil
+}
+
+// --- file-level discussion ----------------------------------------------------
+
+// NormalizeDiscussionTarget cleans a repository-relative target path for a
+// per-file discussion, rejecting empty, absolute, or parent-escaping paths.
+func NormalizeDiscussionTarget(target string) (string, error) {
+	raw := strings.TrimSpace(target)
+	if raw == "" {
+		return "", errors.New("discussion target path must not be empty")
+	}
+	if filepath.IsAbs(raw) || strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "\\") {
+		return "", fmt.Errorf("discussion target %q must be relative to the repository root", target)
+	}
+	if strings.Contains(raw, "\\") {
+		raw = strings.ReplaceAll(raw, "\\", "/")
+	}
+	clean := filepath.ToSlash(filepath.Clean(raw))
+	clean = strings.TrimPrefix(clean, "./")
+	if clean == "" || clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+		return "", fmt.Errorf("discussion target %q escapes the repository root", target)
+	}
+	return clean, nil
+}
+
+// FileDiscussionPath maps a repository-relative path to its mirrored discussion
+// file under changesets/<id>/discussion/<path>.md. It creates nothing.
+func (c Changeset) FileDiscussionPath(target string) (string, error) {
+	clean, err := NormalizeDiscussionTarget(target)
+	if err != nil {
+		return "", err
+	}
+	discRoot := filepath.ToSlash(c.Path(DiscussionDir))
+	if clean == discRoot || strings.HasPrefix(clean, discRoot+"/") {
+		return "", fmt.Errorf("%s is already a file discussion; edit it directly", clean)
+	}
+	return filepath.ToSlash(c.Path(DiscussionDir, filepath.FromSlash(clean+".md"))), nil
+}
+
+// fileDiscussionTemplateBuiltIn is the default scaffold for a per-file
+// discussion: a heading naming the file and nothing else, matching
+// discussionTemplateBuiltIn's schema-free rule.
+const fileDiscussionTemplateBuiltIn = "# Discussion: " + FilePathToken + "\n"
+
+// FileDiscussionTemplate renders the built-in scaffold for a per-file discussion.
+func FileDiscussionTemplate(slug, target string) string {
+	s := strings.ReplaceAll(fileDiscussionTemplateBuiltIn, AboutSlugToken, slug)
+	return strings.ReplaceAll(s, FilePathToken, target)
+}
+
+// ResolveFileDiscussionTemplate returns the scaffold for a per-file discussion:
+// the repository's FileDiscussionTemplateFile when it holds anything, and the
+// built-in scaffold otherwise, following the same three rules as
+// ResolveDiscussionTemplate.
+func ResolveFileDiscussionTemplate(repo *git.Repo, slug, target string) (string, error) {
+	if repo == nil {
+		return FileDiscussionTemplate(slug, target), nil
+	}
+	data, err := os.ReadFile(filepath.Join(repo.Dir, FileDiscussionTemplateFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return FileDiscussionTemplate(slug, target), nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("reading %s: %w", FileDiscussionTemplateFile, err)
+	}
+	if strings.TrimSpace(string(data)) == "" {
+		return FileDiscussionTemplate(slug, target), nil
+	}
+	s := strings.ReplaceAll(string(data), AboutSlugToken, slug)
+	return strings.ReplaceAll(s, FilePathToken, target), nil
+}
+
+// EnsureFileDiscussion creates changesets/<id>/discussion/<target>.md from the
+// scaffold when absent, returning the repository-relative discussion path and
+// whether it was created.
+func (c Changeset) EnsureFileDiscussion(repo *git.Repo, target string) (string, bool, error) {
+	clean, err := NormalizeDiscussionTarget(target)
+	if err != nil {
+		return "", false, err
+	}
+	relPath, err := c.FileDiscussionPath(clean)
+	if err != nil {
+		return "", false, err
+	}
+	template, err := ResolveFileDiscussionTemplate(repo, c.Slug, clean)
+	if err != nil {
+		return "", false, err
+	}
+	created, err := WriteIfAbsent(repo, relPath, template)
+	if err != nil {
+		return "", false, err
+	}
+	return relPath, created, nil
+}
+
+// FileDiscussions walks changesets/<id>/discussion/ in the working tree and
+// returns a map of repository-relative target path to its discussion file path.
+// A missing directory returns an empty map and no error.
+func (c Changeset) FileDiscussions(repo *git.Repo) (map[string]string, error) {
+	if repo == nil || c.Dir == "" {
+		return nil, nil
+	}
+	root := filepath.Join(repo.Dir, c.Dir, DiscussionDir)
+	if _, err := os.Stat(root); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	err := filepath.WalkDir(root, func(p string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() || !strings.HasSuffix(d.Name(), ".md") {
+			return nil
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		relSlash := filepath.ToSlash(rel)
+		target := strings.TrimSuffix(relSlash, ".md")
+		if target == "" {
+			return nil
+		}
+		out[target] = filepath.ToSlash(c.Path(DiscussionDir, rel))
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
