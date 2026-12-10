@@ -44,6 +44,9 @@ type treeRow struct {
 	// is folded. Unfolded, the rows it would stand in for are on screen saying it themselves, and a mark
 	// repeated down a subtree is one more thing to look past to find the row that means it.
 	dirty bool
+	// hasDiscussion says a mirrored per-file discussion exists for this file, or — while folded — for
+	// at least one file under this directory.
+	hasDiscussion bool
 }
 
 // branch is a directory while the tree is being built: its subdirectories by name, and the
@@ -57,6 +60,13 @@ type branch struct {
 // named in folded. Files keep the order their directory sorts them into; directories come before
 // the files they sit beside, so the foldable rows of a level are together.
 func flattenTree(files []File, folded map[string]bool) []treeRow {
+	return flattenTreeWithDiscussions(files, folded, nil)
+}
+
+// flattenTreeWithDiscussions is flattenTree with the mirrored file and directory discussions
+// map attached so an open directory wears `¶` for its own DISCUSSION.md and a folded directory
+// also bubbles up discussions from files or subdirectories underneath it.
+func flattenTreeWithDiscussions(files []File, folded map[string]bool, discussions map[string]string) []treeRow {
 	root := newBranch()
 	for i, f := range files {
 		dir := root
@@ -70,7 +80,7 @@ func flattenTree(files []File, folded map[string]bool) []treeRow {
 	}
 	out := make([]treeRow, 0, len(files))
 	// The repository root is not a row: the top of the tree is the top of the changeset.
-	root.walkChildren("", 0, files, folded, &out)
+	root.walkChildren("", 0, files, folded, discussions, &out)
 	return out
 }
 
@@ -88,7 +98,7 @@ func (b *branch) sub(name string) *branch {
 // walkChildren emits the rows for the contents of b, which is standing at prefix: its directories
 // first, then the files beside them, all at depth. That is one deeper than the row of b itself, and
 // 0 at the top of the tree, where the directory holding the rows is the repository and is not a row.
-func (b *branch) walkChildren(prefix string, depth int, files []File, folded map[string]bool, out *[]treeRow) {
+func (b *branch) walkChildren(prefix string, depth int, files []File, folded map[string]bool, discMap map[string]string, out *[]treeRow) {
 	names := make([]string, 0, len(b.subs))
 	for name := range b.subs {
 		names = append(names, name)
@@ -96,17 +106,21 @@ func (b *branch) walkChildren(prefix string, depth int, files []File, folded map
 	slices.Sort(names)
 	for _, name := range names {
 		sub, subPrefix, label := fold(b.subs[name], prefix+name+dirSep, name+dirSep)
-		total, marked, dirty := sub.count(files)
+		total, marked, dirty, discussions := sub.count(files)
+		ownDisc := discMap[subPrefix] != ""
+		nestedDisc := discussions > 0 || hasNestedDiscussion(discMap, subPrefix)
 		*out = append(*out, treeRow{
 			path: subPrefix, name: label, depth: depth, dir: true, file: -1,
 			total: total, marked: marked,
-			// Only a folded directory wears this. Open, its own children are the answer.
-			dirty: folded[subPrefix] && dirty > 0,
+			// Open directories wear `¶` only for their own directory-level discussion; folded
+			// directories also bubble up discussions and dirty marks from rows they hide.
+			dirty:         folded[subPrefix] && dirty > 0,
+			hasDiscussion: ownDisc || (folded[subPrefix] && nestedDisc),
 		})
 		if folded[subPrefix] {
 			continue
 		}
-		sub.walkChildren(subPrefix, depth+1, files, folded, out)
+		sub.walkChildren(subPrefix, depth+1, files, folded, discMap, out)
 	}
 
 	sorted := slices.Clone(b.files)
@@ -119,6 +133,7 @@ func (b *branch) walkChildren(prefix string, depth int, files []File, folded map
 		*out = append(*out, treeRow{
 			path: files[idx].Path, name: baseName(files[idx].Path),
 			depth: depth, file: idx, dirty: files[idx].Dirty,
+			hasDiscussion: files[idx].HasDiscussion,
 		})
 	}
 }
@@ -145,7 +160,7 @@ func fold(b *branch, prefix, label string) (*branch, string, string) {
 // two count the span's files alone, so a directory holding only files the working tree put on the list says
 // nothing about what has been read; the third is what lets a folded directory say that something inside it
 // has been written to.
-func (b *branch) count(files []File) (total, marked, dirty int) {
+func (b *branch) count(files []File) (total, marked, dirty, discussions int) {
 	for _, idx := range b.files {
 		// A file the working tree put on the list is not part of what the span changed, so it is in none of
 		// the counts a reviewer reads as how much of the changeset they have read. It is still a file under
@@ -159,14 +174,18 @@ func (b *branch) count(files []File) (total, marked, dirty int) {
 		if files[idx].Dirty {
 			dirty++
 		}
+		if files[idx].HasDiscussion {
+			discussions++
+		}
 	}
 	for _, sub := range b.subs {
-		t, m, d := sub.count(files)
+		t, m, d, disc := sub.count(files)
 		total += t
 		marked += m
 		dirty += d
+		discussions += disc
 	}
-	return total, marked, dirty
+	return total, marked, dirty, discussions
 }
 
 // treeDirs is every directory the files sit under, each named with its trailing separator, sorted
@@ -213,6 +232,17 @@ func ancestorsOf(dir string) []string {
 // `internal/tuition/`.
 func isUnder(path, dir string) bool {
 	return path != dir && strings.HasPrefix(path, dir)
+}
+
+// hasNestedDiscussion reports whether discMap contains any file or subdirectory discussion
+// strictly underneath dirPrefix (which carries a trailing slash).
+func hasNestedDiscussion(discMap map[string]string, dirPrefix string) bool {
+	for target := range discMap {
+		if target != dirPrefix && strings.HasPrefix(target, dirPrefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // baseName is the last component of a repository-relative path.

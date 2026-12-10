@@ -118,6 +118,8 @@ type row struct {
 	// file is nothing at all. It is what sends Enter to the editor rather than to a difftool that would
 	// open no window. Only a file row can carry it.
 	untracked bool
+	// hasDiscussion says a mirrored file discussion exists for this file, or (when folded) under this dir.
+	hasDiscussion bool
 }
 
 // inFileBlock is which rows belong to the file tree rather than to the changeset box. Directory rows
@@ -303,6 +305,11 @@ type reviewModel struct {
 	// the span changed and which the pane shows as a diff or as the file's own text, and the changeset's
 	// own documents, which are prose the reviewer is asked to read and which the pane shows as their text.
 	previewKind previewKind
+	// previewDiscussion switches a file's preview pane from its diff/content to its mirrored discussion
+	// file (changesets/<id>/discussion/<path>.md). previewSourcePath remembers which repository file the
+	// pane is paired with so `C` can toggle back and forth from either column or the overlay.
+	previewDiscussion bool
+	previewSourcePath string
 	// docs is the cache of what the changeset's own documents have been read as, one entry per path.
 	docs   map[string]Document
 	docFor func(ctx context.Context, path string) Document // nil asks the session; tests say so instead
@@ -335,6 +342,12 @@ type reviewModel struct {
 	// resolved from git-pair.mouse before the program started and carried here so the wheel
 	// handler and the handoff can both ask it. See mouse.go.
 	mouse MouseSetting
+	// prefs persists user-level TUI preferences (~/.config/git-pair/tui.json). Nil in unit tests
+	// that build reviewModel directly so tests never write to the developer's home directory.
+	prefs *PrefsStore
+	// hideHelp hides the bottom shortcut bar when there is no status message, drift warning, or
+	// submit prompt, reclaiming its rows for the file tree and preview. Toggled with `?`.
+	hideHelp bool
 	// submitted is the one-line summary of a review submitted from inside the
 	// session, printed after the alt screen closes.
 	submitted string
@@ -370,9 +383,17 @@ func Run(ctx context.Context, opts Options) error {
 		}
 	}()
 
+	prefsStore := opts.Prefs
+	if prefsStore == nil {
+		prefsStore = DefaultPrefsStore()
+	}
+	loadedPrefs := prefsStore.Load()
+
 	m := reviewModel{
 		ctx: ctx, sess: sess, out: out, width: 80, height: 24, previewOn: true,
-		mouse: opts.Mouse,
+		mouse:    opts.Mouse,
+		prefs:    prefsStore,
+		hideHelp: loadedPrefs.Prefs.HideHelp,
 		// There is no match to pick out until `n` or `enter` says there is. Zero would be row zero,
 		// which is a row the reviewer never asked to be standing on.
 		previewMatch: -1,
@@ -385,6 +406,8 @@ func Run(ctx context.Context, opts Options) error {
 	// the reviewer who typed `git-pair.mouse = diabled` has to be told it did nothing.
 	if opts.Mouse.Note != "" {
 		m.setStatus(opts.Mouse.Note, false)
+	} else if loadedPrefs.Note != "" {
+		m.setStatus(loadedPrefs.Note, false)
 	}
 	progOpts := []tea.ProgramOption{tea.WithContext(ctx), tea.WithOutput(out)}
 	if m.mouse.Report {
@@ -594,7 +617,16 @@ func (m reviewModel) handle(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.MouseMsg:
-		return m.handleWheel(msg)
+		updated, cmd := m.handleWheel(msg)
+		rm, ok := updated.(reviewModel)
+		if !ok {
+			return updated, cmd
+		}
+		rm, fetch := rm.ensurePreview()
+		if fetch == nil {
+			return rm, cmd
+		}
+		return rm, tea.Batch(cmd, fetch)
 
 	case tea.KeyMsg:
 		updated, cmd := m.handleKey(msg)
@@ -742,6 +774,10 @@ func (m reviewModel) handleKey(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.focusOn(focusFiles)
 	case key.Type == tea.KeyRunes && firstRune(key) == 'd':
 		return m.openDiffOfSelection()
+	case key.Type == tea.KeyRunes && firstRune(key) == 'D':
+		return m.openSelectedFileDiscussion()
+	case key.Type == tea.KeyRunes && firstRune(key) == 'C':
+		return m.toggleFileDiscussionPreview()
 	case key.Type == tea.KeyRunes && firstRune(key) == 'e':
 		return m.openEditor()
 	case key.Type == tea.KeyRunes && firstRune(key) == 'a':
@@ -793,6 +829,11 @@ func (m reviewModel) handleKey(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.forgetPatches()
 		m.refresh()
 		m.setStatus(err.Error(), true)
+	case key.Type == tea.KeyRunes && firstRune(key) == 'C':
+		return m.toggleFileDiscussionPreview()
+	case key.Type == tea.KeyRunes && firstRune(key) == '?':
+		m.toggleHelp()
+		return m, nil
 	case key.Type == tea.KeyRunes && firstRune(key) == 's':
 		if !m.sess.CanToggleSpan() {
 			// Still allowed: submitting a first review is legitimate.
@@ -826,6 +867,8 @@ func mutatingKey(key tea.KeyMsg, m reviewModel) (doing string, ok bool) {
 			return "create or edit " + r.name, true
 		}
 		return "edit files", true
+	case 'D':
+		return "create or edit a file discussion", true
 	case 's':
 		return "submit a review", true
 	}
@@ -1270,6 +1313,110 @@ func difftoolHead(sp span.Span) string {
 	return ""
 }
 
+// openSelectedFileDiscussion is `D` on a file or directory row: create (when absent) and open its
+// mirrored discussion at changesets/<id>/discussion/<path>.md (for a file) or
+// changesets/<id>/discussion/<dir>/DISCUSSION.md (for a directory) in $EDITOR.
+func (m reviewModel) openSelectedFileDiscussion() (tea.Model, tea.Cmd) {
+	if m.listOnly() {
+		return m, nil
+	}
+	r, _, ok := m.activeRow()
+	if !ok || !inFileBlock(r.kind) {
+		return m, nil
+	}
+	return m.openFileDiscussion(r.path)
+}
+
+// openFileDiscussion creates changesets/<id>/discussion/<sourcePath>.md when absent and opens
+// it in $EDITOR. Used both by `D` on a file row and by `enter` while previewing a file's
+// discussion in the right pane.
+func (m reviewModel) openFileDiscussion(sourcePath string) (tea.Model, tea.Cmd) {
+	if why := m.cannot("create or edit a file discussion"); why != "" {
+		m.setRefusal(why)
+		return m, nil
+	}
+	relPath, created, err := m.sess.Changeset().EnsureFileDiscussion(m.sess.Repo(), sourcePath)
+	if err != nil {
+		m.setRefusal(err.Error())
+		return m, nil
+	}
+	note := "Opened existing " + relPath
+	if created {
+		note = "Created " + relPath
+	}
+	return m.openPathNoted(relPath, note)
+}
+
+// toggleFileDiscussionPreview is `C`: switch the preview pane (or overlay) between a file or
+// directory's diff/content and its mirrored discussion document without leaving the TUI.
+func (m reviewModel) toggleFileDiscussionPreview() (tea.Model, tea.Cmd) {
+	var sourcePath string
+	if m.previewHasFocus() || m.mode == modePreview {
+		sourcePath = m.previewSourcePath
+		if sourcePath == "" {
+			m.setRefusal("no file or directory on show \u2014 C previews a mirrored discussion")
+			return m, nil
+		}
+	} else {
+		if m.listOnly() {
+			return m, nil
+		}
+		r, _, ok := m.activeRow()
+		if !ok || !inFileBlock(r.kind) {
+			return m, nil
+		}
+		sourcePath = r.path
+	}
+
+	discPath, err := m.sess.FileDiscussionPath(sourcePath)
+	if err != nil {
+		m.setRefusal(err.Error())
+		return m, nil
+	}
+
+	if m.previewDiscussion && m.previewSourcePath == sourcePath {
+		m.previewDiscussion = false
+		m.previewKind = m.filePreviewKind(sourcePath)
+		m.previewPath = sourcePath
+		m.previewOffset, m.previewMatch, m.previewMatchTerm = 0, -1, ""
+		m.setStatus("", false)
+		return m, nil
+	}
+
+	if !m.previewShowing() {
+		if m.previewShortfall() == "" {
+			m.previewOn = true
+		} else if reason := m.overlayShortfall(); reason != "" {
+			m.setRefusal(reason)
+			return m, nil
+		} else {
+			m.previewSourcePath = sourcePath
+			m.previewDiscussion = true
+			m.previewKind = previewDocument
+			m.previewPath = discPath
+			m.previewOffset, m.previewMatch, m.previewMatchTerm = 0, -1, ""
+			m.focusOn(focusPreview)
+			return m, nil
+		}
+	}
+
+	m.previewSourcePath = sourcePath
+	m.previewDiscussion = true
+	m.previewKind = previewDocument
+	m.previewPath = discPath
+	m.previewOffset, m.previewMatch, m.previewMatchTerm = 0, -1, ""
+	m.setStatus("", false)
+	return m, nil
+}
+
+// filePreviewKind reports whether path is previewed as text or as a diff.
+func (m reviewModel) filePreviewKind(path string) previewKind {
+	if f, ok := m.sess.fileAt(path); ok && f.Change.ReadsAsFile() {
+		return previewContent
+	}
+	return previewDiff
+}
+
 // openEditor edits the row under the cursor: a file, or one of the changeset's own documents. A
 // directory is not a thing an editor has to open — the tool would find its own way in — and the keys
 // that do want the whole subtree are already there, so the row says so instead of sending a path to
@@ -1384,6 +1531,9 @@ var (
 	// styleDirtyMark is the same fact in the gutter, where the glyph carries it on its own and only the
 	// colour is added, so the mark reads as part of the column of marks rather than as a loud word.
 	styleDirtyMark = lipgloss.NewStyle().Foreground(lipgloss.Color("13"))
+	// styleDiscussion marks a file (or folded directory) that has a mirrored per-file discussion
+	// under changesets/<id>/discussion/. Cyan is unused elsewhere on this screen.
+	styleDiscussion = lipgloss.NewStyle().Foreground(lipgloss.Color("14"))
 )
 
 func (m reviewModel) View() string {
@@ -1398,14 +1548,18 @@ func (m reviewModel) View() string {
 		// The whole screen is the diff. The rule goes under it, with the shortcut bar, which is what
 		// the diff's own chrome counts.
 		b.WriteString(strings.Join(m.previewLines(), "\n") + "\n")
-		b.WriteString(m.rule() + "\n")
+		if m.bandRows() > 0 {
+			b.WriteString(m.rule() + "\n")
+		}
 	default:
 		if m.paneWidth() > 0 {
 			b.WriteString(joinColumns(m.listBlock(), m.previewLines(), m.listWidth(), m.previewHasFocus()))
 		} else {
 			b.WriteString(m.listBlock())
 		}
-		b.WriteString(m.rule() + "\n")
+		if m.bandRows() > 0 {
+			b.WriteString(m.rule() + "\n")
+		}
 	}
 	b.WriteString(m.footer())
 	// Joined rather than newline-terminated: the renderer writes a line for each line of the
@@ -1630,6 +1784,10 @@ func (m reviewModel) footer() string {
 // time, and the order is what the reviewer needs most: what their last key did, then the warning about
 // the ground moving under the span.
 func (m reviewModel) band() []string {
+	n := m.bandRows()
+	if n == 0 {
+		return nil
+	}
 	var lines []string
 	switch {
 	case m.status != "":
@@ -1649,19 +1807,59 @@ func (m reviewModel) band() []string {
 	default:
 		lines = m.helpBar()
 	}
-	return fitBand(lines, m.bandRows(), m.width)
+	return fitBand(lines, n, m.width)
 }
 
 // bandRows is the height the bottom band always has, and the layout decides it -- never what the band
-// happens to be saying, so no notification can change the number of rows the list above it gets. In
-// the list that is helpRows, the budget of the tallest bar the session can show, for the reason
-// helpRows gives: the keys moving between the three regions must not move the band either. The picker,
-// the overlay and the submit prompt each draw one bar, and their band is that bar's height.
+// happens to be saying when the shortcut bar is shown, so no notification can change the number of rows
+// the list above it gets. When the reviewer has hidden the shortcut bar (`?`), quiet frames return 0 so
+// the file tree and preview reclaim those rows, while active status messages, drift warnings and the
+// submit prompt still claim the rows they need.
 func (m reviewModel) bandRows() int {
+	if m.mode == modeSubmit {
+		return max(1, len(m.helpLines()))
+	}
+	if m.hideHelp {
+		var lines []string
+		switch {
+		case m.status != "":
+			lines = wrapProse(m.status, m.width)
+		case m.driftLine() != "":
+			lines = wrapProse(m.driftLine(), m.width)
+		default:
+			return 0
+		}
+		return max(1, min(len(lines), m.maxHiddenBandRows()))
+	}
 	if m.mode == modeFiles {
 		return max(1, m.helpRows())
 	}
 	return max(1, len(m.helpLines()))
+}
+
+// maxHiddenBandRows bounds an on-demand band while the shortcut bar is hidden so a long error
+// message cannot push the frame past the bottom of the terminal.
+func (m reviewModel) maxHiddenBandRows() int {
+	switch m.mode {
+	case modePreview:
+		return max(1, m.height-4)
+	case modeSpan:
+		return max(1, m.height-7)
+	default:
+		return max(1, m.height-columnChrome-1-minRowArea)
+	}
+}
+
+// toggleHelp switches the bottom shortcut bar on or off and persists the choice to the user-level
+// preferences store when one is attached.
+func (m *reviewModel) toggleHelp() {
+	m.hideHelp = !m.hideHelp
+	m.clamp()
+	if m.prefs != nil {
+		if err := m.prefs.Save(Prefs{HideHelp: m.hideHelp}); err != nil {
+			m.setStatus("help preference not saved: "+err.Error(), true)
+		}
+	}
 }
 
 // helpBar is the shortcut bar as the band draws it. The submit prompt is drawn at full strength
@@ -1776,8 +1974,16 @@ func (m reviewModel) overlayHelp() string {
 	if m.previewShortfall() == "" {
 		back = "z pane  " + back
 	}
-	return "j k line  10j 10 lines  d/u ctrl-d/u half  ctrl-f/b page  gg top  G bottom  / find  n N next  " + back +
-		"  f tab list"
+	notes := ""
+	if m.previewSourcePath != "" {
+		if m.previewDiscussion {
+			notes = "  C diff"
+		} else {
+			notes = "  C notes"
+		}
+	}
+	return "j k line  10j 10 lines" + notes + "  d/u ctrl-d/u half  ctrl-f/b page  gg top  G bottom  / find  n N next  " + back +
+		"  f tab list  ? help"
 }
 
 // helpTextFor is the bar of one region. It names every key that region reads and none that it does not,
@@ -1815,15 +2021,23 @@ func (m reviewModel) helpTextFor(target focusTarget) string {
 			// opening.
 			open = "enter open"
 		}
+		notes := ""
+		if m.previewSourcePath != "" {
+			if m.previewDiscussion {
+				notes = "C diff  "
+			} else {
+				notes = "C notes  "
+			}
+		}
 		return "j k line  10j 10 lines  d/u ctrl-d/u half  ctrl-f/b page  gg top  G bottom  / find  n N next  " +
-			jumps + open + "  z full  esc f tab list  q quit"
+			notes + jumps + open + "  z full  esc f tab list  ? help  q quit"
 	}
 	// The jump names a row of the box from either half of the column and takes the keys with it. There is
 	// no key for the discussion file and none that writes it: the row is one arrow-key away from ABOUT.md,
 	// and `e` on it is the key that starts the file.
 	jumps := "a about"
 	if target == focusMeta {
-		return page + "  enter open  space span  " + jumps + "  " + elsewhere + "  q quit"
+		return page + "  enter open  space span  " + jumps + "  " + elsewhere + "  ? help  q quit"
 	}
 	fold := "h/l fold  c fold all"
 	if len(treeDirs(m.sess.Files())) == 0 {
@@ -1831,11 +2045,11 @@ func (m reviewModel) helpTextFor(target focusTarget) string {
 	}
 	if !m.sess.Span().Live() {
 		// Nothing in this bar may imply the reviewer can act on history.
-		return strings.Join([]string{page, fold, "enter open  d diff  " + jumps +
-			"  v spans  V picker  " + elsewhere + "  q quit"}, "  ")
+		return strings.Join([]string{page, fold, "enter open  d diff  C notes  " + jumps +
+			"  v spans  V picker  " + elsewhere + "  ? help  q quit"}, "  ")
 	}
-	return strings.Join([]string{page, fold, "enter open  d diff  space reviewed  e edit  " + jumps +
-		"  v spans  V picker  s submit  " + elsewhere + "  q quit"}, "  ")
+	return strings.Join([]string{page, fold, "enter open  d diff  D discuss  C notes  space reviewed  e edit  " + jumps +
+		"  v spans  V picker  s submit  " + elsewhere + "  ? help  q quit"}, "  ")
 }
 
 // helpLines is helpLines fitted to the terminal width. A narrow window gets the overflow on
@@ -2040,14 +2254,14 @@ func (m *reviewModel) buildRows() {
 	// The tree is rebuilt from the flat list on every refresh, which is what keeps a directory's
 	// counts honest: they are a fact about the files under it, re-read rather than remembered.
 	var rows []row
-	for _, e := range flattenTree(files, m.folded) {
+	for _, e := range flattenTreeWithDiscussions(files, m.folded, m.sess.Discussions()) {
 		if e.dir {
 			rows = append(rows, row{kind: rowDir, path: e.path, name: e.name, depth: e.depth,
-				file: -1, total: e.total, marked: e.marked, dirty: e.dirty})
+				file: -1, total: e.total, marked: e.marked, dirty: e.dirty, hasDiscussion: e.hasDiscussion})
 			continue
 		}
 		rows = append(rows, row{kind: rowFile, path: e.path, name: e.name, depth: e.depth, file: e.file,
-			change: files[e.file].Change, dirty: e.dirty,
+			change: files[e.file].Change, dirty: e.dirty, hasDiscussion: e.hasDiscussion,
 			outside: files[e.file].OutsideSpan, untracked: files[e.file].Untracked})
 	}
 	// The split between the two regions: from here down are the rows the changeset box draws. One index
@@ -2119,13 +2333,17 @@ func (m reviewModel) rowText(r row) string {
 			text += m.dirGutter(r)
 		}
 		name := nameStyle(r).Render(r.name)
+		text += name
 		if r.marked > 0 && r.marked < r.total {
 			// The count is what a reviewer folds a directory to look for, so it is the one state
 			// that says how many are left instead of wearing a mark true of only some of what the
 			// row stands for.
-			return text + name + styleDim.Render(fmt.Sprintf("  %d/%d", r.marked, r.total))
+			text += styleDim.Render(fmt.Sprintf("  %d/%d", r.marked, r.total))
 		}
-		return text + name
+		if r.hasDiscussion {
+			text += " " + styleDiscussion.Render("\u00b6")
+		}
+		return text
 	case rowFile:
 		text := treeLead(r.depth, false)
 		if m.sess.Span().CanMark() {
@@ -2139,6 +2357,9 @@ func (m reviewModel) rowText(r row) string {
 			// character among plain ones already reads as an annotation, and it is the part a reviewer
 			// scans for.
 			text += " " + signStyle(r.change).Render(sign)
+		}
+		if r.hasDiscussion {
+			text += " " + styleDiscussion.Render("\u00b6")
 		}
 		return text
 	case rowAbout, rowDiscussion:
@@ -2621,6 +2842,11 @@ func (m reviewModel) previewRowTarget() (previewKind, string, bool) {
 	}
 	switch r.kind {
 	case rowFile:
+		if m.previewDiscussion && m.previewSourcePath == r.path {
+			if discPath, err := m.sess.FileDiscussionPath(r.path); err == nil {
+				return previewDocument, discPath, true
+			}
+		}
 		// A file the span created, or moved with its bytes unchanged, is read rather than diffed: the
 		// patch for either is the file again, louder. Everything else keeps the patch.
 		if i := r.file; i >= 0 && i < len(m.sess.Files()) && m.sess.Files()[i].Change.ReadsAsFile() {
@@ -2628,6 +2854,11 @@ func (m reviewModel) previewRowTarget() (previewKind, string, bool) {
 		}
 		return previewDiff, r.path, true
 	case rowDir:
+		if m.previewDiscussion && m.previewSourcePath == r.path {
+			if discPath, err := m.sess.FileDiscussionPath(r.path); err == nil {
+				return previewDocument, discPath, true
+			}
+		}
 		return previewDiff, r.path, true
 	case rowAbout, rowDiscussion:
 		return previewDocument, r.path, true
@@ -2926,7 +3157,11 @@ func (m reviewModel) previewWidth() int {
 // are not counted: that is what buys the extra rows of diff, and why the overlay is what a small
 // terminal gets.
 func (m reviewModel) overlayChrome() int {
-	return 3 + m.bandRows()
+	band := m.bandRows()
+	if band == 0 {
+		return 2
+	}
+	return 3 + band
 }
 
 // overlayShortfall names why not even the overlay fits, or "" when it does. It is the smaller ask of
@@ -2958,7 +3193,27 @@ func (m reviewModel) rule() string {
 // whatever git has not answered yet -- the span's diff and the reviewer's own edits to that file.
 // Fetches are cached per session state, so walking a list asks git once per file per source, and a
 // span toggle or a tool handoff drops the cache rather than showing a stale diff.
+// syncPreviewSource keeps previewSourcePath and previewDiscussion aligned with the active row
+// while the list column holds focus.
+func (m *reviewModel) syncPreviewSource() {
+	if r, _, ok := m.activeRow(); ok {
+		switch r.kind {
+		case rowFile, rowDir:
+			if m.previewSourcePath != r.path {
+				m.previewDiscussion = false
+				m.previewSourcePath = r.path
+			}
+		case rowAbout, rowDiscussion:
+			m.previewDiscussion = false
+			m.previewSourcePath = ""
+		}
+	}
+}
+
 func (m reviewModel) ensurePreview() (reviewModel, tea.Cmd) {
+	if !m.previewHasFocus() && m.mode != modePreview {
+		m.syncPreviewSource()
+	}
 	kind, path, ok := m.previewTarget()
 	if !ok || path == "" {
 		// Only "the cursor is on something with no file to show" forgets the pane. When the preview
@@ -3121,6 +3376,7 @@ func (m reviewModel) togglePreview() (tea.Model, tea.Cmd) {
 	// nothing has been deriving, and a place kept from the last shape the terminal had is not what the
 	// reviewer is pointing at with `p`. When the row is the one already remembered -- `p`, `Esc`, `p` --
 	// nothing here changes, and the place in the file is kept.
+	m.syncPreviewSource()
 	if kind, path, ok := m.previewRowTarget(); ok && (kind != m.previewKind || path != m.previewPath) {
 		m.previewKind, m.previewPath, m.previewOffset, m.previewMatch = kind, path, 0, -1
 	}
@@ -3179,6 +3435,7 @@ func (m reviewModel) openFullScreen() (tea.Model, tea.Cmd) {
 		m.setRefusal(reason)
 		return m, nil
 	}
+	m.syncPreviewSource()
 	if kind, path, ok := m.previewRowTarget(); ok && (kind != m.previewKind || path != m.previewPath) {
 		m.previewKind, m.previewPath, m.previewOffset, m.previewMatch = kind, path, 0, -1
 	}
@@ -3303,6 +3560,9 @@ func (m reviewModel) openPreview() (tea.Model, tea.Cmd) {
 		// file as text, and enter still opens the file rather than the patch it has no other side of.
 		return m.openFile(m.previewPath, m.previewFileChange(), m.previewFileUntracked())
 	}
+	if m.previewDiscussion && m.previewSourcePath != "" {
+		return m.openFileDiscussion(m.previewSourcePath)
+	}
 	if r, ok := m.previewRow(); ok {
 		return m.openArtifact(r)
 	}
@@ -3420,6 +3680,11 @@ func (m reviewModel) handleDiffKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// they ask the diff for.
 	case key.Type == tea.KeyRunes && firstRune(key) == 'z':
 		return m.toggleFullScreen()
+	case key.Type == tea.KeyRunes && firstRune(key) == 'C':
+		return m.toggleFileDiscussionPreview()
+	case key.Type == tea.KeyRunes && firstRune(key) == '?':
+		m.toggleHelp()
+		return m, nil
 	case key.Type == tea.KeyRunes && firstRune(key) == 'q':
 		// Over the overlay `q` gives the list back, the way `esc` and `enter` do. The key is read
 		// differently in the two layouts because the two layouts show different things: the overlay is
@@ -3568,6 +3833,9 @@ func (m reviewModel) previewNotice() string {
 			// The box lists both of its document rows whatever the working tree holds, so the pane says
 			// which of the two this is and names the key that writes the file. A blank column tells the
 			// reviewer nothing, and the row itself cannot say it.
+			if m.previewDiscussion {
+				return m.previewPath + " does not exist yet \u2014 D creates it"
+			}
 			return m.previewPath + " does not exist yet \u2014 e creates it"
 		case doc.Err != "":
 			return doc.Err
@@ -4030,7 +4298,11 @@ func (m reviewModel) line(r renderedRow) string {
 // section is part of the row list, so it is not here — only the counter that separates the two
 // blocks is.
 func (m reviewModel) chromeRows() int {
-	return 7 + m.bandRows()
+	band := m.bandRows()
+	if band == 0 {
+		return columnChrome
+	}
+	return columnChrome + 1 + band
 }
 
 // setStatus reports what the last keystroke did. A failure waits for the reviewer, since the next

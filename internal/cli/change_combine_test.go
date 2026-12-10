@@ -87,6 +87,37 @@ func TestChangeCombineAppendsTheDisappearedDiscussion(t *testing.T) {
 	}
 }
 
+func TestChangeCombineAppendsPerFileDiscussions(t *testing.T) {
+	f := twoChangesetsOnOneWorkBranch(t)
+	f.Commit("per-file discussion files", gittest.WithFiles(map[string]string{
+		"changesets/lexer/discussion/lexer.go.md":       "# Discussion: lexer.go\n\nlexing notes\n",
+		"changesets/lexer/discussion/parser.go.md":      "# Discussion: parser.go\n\nfrom lexer\n",
+		"changesets/lexer/discussion/pkg/DISCUSSION.md": "# Discussion: pkg/\n\npackage notes\n",
+		"changesets/parser/discussion/parser.go.md":     "# Discussion: parser.go\n\nfrom parser\n",
+	}))
+
+	runIn(t, f.Dir(), "change", "combine", "--into", "parser", "--discussion").mustSucceed(t, "change combine")
+
+	gotParser := f.Read("changesets/parser/discussion/parser.go.md")
+	for _, want := range []string{"from parser", "from lexer", ".combined/lexer/discussion/parser.go.md"} {
+		if !strings.Contains(gotParser, want) {
+			t.Errorf("survivor parser.go.md omits %q:\n%s", want, gotParser)
+		}
+	}
+	gotLexer := f.Read("changesets/parser/discussion/lexer.go.md")
+	for _, want := range []string{"lexing notes", ".combined/lexer/discussion/lexer.go.md"} {
+		if !strings.Contains(gotLexer, want) {
+			t.Errorf("survivor lexer.go.md omits %q:\n%s", want, gotLexer)
+		}
+	}
+	gotDir := f.Read("changesets/parser/discussion/pkg/DISCUSSION.md")
+	for _, want := range []string{"package notes", ".combined/lexer/discussion/pkg/DISCUSSION.md"} {
+		if !strings.Contains(gotDir, want) {
+			t.Errorf("survivor pkg/DISCUSSION.md omits %q:\n%s", want, gotDir)
+		}
+	}
+}
+
 // A changeset that never had the file brings nothing across, so the survivor's own discussion
 // is left exactly as it was: the flag has to be able to say nothing.
 func TestChangeCombineWithNothingToBringAcross(t *testing.T) {

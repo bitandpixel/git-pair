@@ -204,8 +204,11 @@ func TestExitCodeUsageError(t *testing.T) {
 		{"contradictory bases", []string{"diff", "--base-commit=abc", "--base-ref=main"}},
 		{"base named twice across the families", []string{"diff", "--since-review=-1", "--base-review=-1"}},
 		{"extra argument", []string{"queue", "extra"}},
-		{"discussion with an argument", []string{"review", "discussion", "now"}},
-		{"change discussion with an argument", []string{"change", "discussion", "now"}},
+		{"discussion with too many arguments", []string{"review", "discussion", "a.go", "b.go"}},
+		{"change discussion with too many arguments", []string{"change", "discussion", "a.go", "b.go"}},
+		{"discussion with escaping path", []string{"review", "discussion", "../outside.go"}},
+		{"change discussion with escaping path", []string{"change", "discussion", "../outside.go"}},
+		{"change discussion with absolute path", []string{"change", "discussion", "/etc/passwd"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			res := runIn(t, f.Dir(), tc.args...)

@@ -589,6 +589,24 @@ because a person who committed a template expects their template; and `{{slug}}`
 changeset id, the same token `ABOUT.md` scaffolds use. The template is a working-tree file, so `init`
 never commits it.
 
+### Mirrored file and directory discussions
+
+When a conversation belongs to one file or directory, both parties can target a mirrored file under
+`changesets/<changeset>/discussion/`:
+
+- file `src/service.ts` → `changesets/<changeset>/discussion/src/service.ts.md`
+- directory `src/` → `changesets/<changeset>/discussion/src/DISCUSSION.md`
+
+Keeping mirrored notes under `discussion/` avoids collisions with `ABOUT.md`, `DISCUSSION.md`, and
+`CHANGESET.yaml` for root-level files, and appending `.md` for file targets means a file named
+`src/DISCUSSION.md` mirrors to `discussion/src/DISCUSSION.md.md` without colliding with the
+directory's own `discussion/src/DISCUSSION.md`. Passing a repository-relative file or directory path
+to `git pair review discussion <path>` or `git pair change discussion <path>` creates (from
+`# Discussion: <path>` or `.git-pair/file-discussion-template.md`, expanding `{{slug}}` and
+`{{path}}`) and opens or reports that file; an existing directory without a trailing slash is
+normalized to `<dir>/`. Mirrored discussions follow the same non-blocking survival rule and
+diff-identity exclusion as `DISCUSSION.md`.
+
 ### No resolution state
 
 The file records no resolution state. Nothing in it is marked open, answered or resolved, and no command
@@ -1235,24 +1253,25 @@ Exit codes: `0` moved or nothing to do, `1` refused, `2` usage, `3` git failed (
 
 ## 9.11 `git pair change discussion`
 
-Creates the changeset's discussion file, without a terminal.
+Creates the changeset's discussion file — or a mirrored per-file discussion — without a terminal.
 
 ```bash
-git pair change discussion
+git pair change discussion [path]
 ```
 
-Writes `changesets/<changeset>/DISCUSSION.md` from the scaffold (§7) when it is absent and reports
-`Created <path>`; when the file is already there it reports `<path> already exists` and changes nothing.
-It is non-interactive and opens nothing: the file is ordinary Markdown and the author edits it with their
-own editor.
+With no path, writes `changesets/<changeset>/DISCUSSION.md` from the scaffold (§7) when it is absent
+and reports `Created <path>`; when a repository-relative `path` is given, writes
+`changesets/<changeset>/discussion/<path>.md` instead. When the file is already there it reports
+`<path> already exists` and changes nothing. It is non-interactive and opens nothing: the file is
+ordinary Markdown and the author edits it with their own editor.
 
-This is the author's half of one file the reviewer opens with `git pair review discussion` (§10.3), and it
+This is the author's half of the file the reviewer opens with `git pair review discussion` (§10.3), and it
 exists because the author is usually standing where a terminal is not: the answer to a comment in a source
 file, or to a line of `git pair change feedback`, written as prose where the rest of the conversation
 already lives. Neither command is the other's prerequisite — either writes the scaffold, so the file
 cannot arrive in two shapes depending on who asked first.
 
-`--json` emits `changeset`, `discussion` and `created`.
+`--json` emits `changeset`, `discussion`, `created`, and (when a path was given) `target`.
 
 Exit codes: `0` written or already present, `2` no changeset for this branch, `1` the file could not be
 written or the repository's template could not be read (§22).
@@ -1321,18 +1340,20 @@ The TUI should temporarily relinquish terminal control while the editor runs and
 
 ## 10.3 `git pair review discussion`
 
-Opens the changeset's review discussion file.
+Opens the changeset's review discussion file, or a mirrored per-file discussion.
 
 Example:
 
 ```bash
 git pair review discussion
+git pair review discussion src/service.ts
 ```
 
 opens:
 
 ```text
 changesets/booking-transaction/DISCUSSION.md
+changesets/booking-transaction/discussion/src/service.ts.md
 ```
 
 This is where the review is talked about: what the reviewer wants changed, what the author answered, what
@@ -3189,6 +3210,13 @@ d        open the difftool for the selected row: for a file, or for a directory 
          with a note naming the reason
 e        open the selected row in the editor, whatever the span did; on a document row whose file
          is not there yet, write the scaffold first
+D        create (when absent) and open the selected file or directory's mirrored discussion at
+         changesets/<id>/discussion/<path>.md (or <dir>/DISCUSSION.md) in the editor
+C        toggle previewing the selected file or directory's mirrored discussion in the right pane
+         (or overlay) without leaving the TUI; also works while focused in the preview pane or overlay
+?        hide or show the bottom shortcut bar, reclaiming its rows while still surfacing status
+         messages, drift warnings and the submit prompt; persisted in ~/.config/git-pair/tui.json
+         (honouring XDG_CONFIG_HOME)
 p        move the keys into the diff preview column (wide terminals); inert where the diff already
          has them. Where the terminal is too narrow for a second column it takes the screen for the
          diff instead, since there is no column to move into, and is inert there too

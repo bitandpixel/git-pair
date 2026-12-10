@@ -777,6 +777,59 @@ func TestChangeDiscussionReportsCreatedOrFound(t *testing.T) {
 	}
 }
 
+// Per-file discussion mirrors the repository path under changesets/<id>/discussion/<path>.md.
+// Both commands accept an optional path argument, never overwrite existing prose, and reviewer
+// additions there are non-blocking conversation artifacts just like DISCUSSION.md.
+func TestFileLevelDiscussionCLIAndNonBlockingSurvival(t *testing.T) {
+	f, slug := newChangeset(t, "booking", "main")
+	f.Commit("impl", gittest.WithFile("src/service.ts", "export const ok = true;\n"))
+
+	wantPath := filepath.ToSlash(filepath.Join("changesets", slug, "discussion", "src", "service.ts.md"))
+
+	// Reviewer side scaffolds the mirrored file even when refusing without a terminal.
+	res := runIn(t, f.Dir(), "review", "discussion", "src/service.ts")
+	if res.code != exitUsage {
+		t.Fatalf("`review discussion src/service.ts` without a terminal exited %d, want %d\nstderr: %s",
+			res.code, exitUsage, res.stderr)
+	}
+	if !f.HasWorktreeFile(wantPath) {
+		t.Fatalf("%s was not scaffolded; stderr: %s", wantPath, res.stderr)
+	}
+	if got := f.Read(wantPath); got != "# Discussion: src/service.ts\n" {
+		t.Errorf("scaffold = %q, want default file discussion heading", got)
+	}
+
+	// Author side reports existing file and supports JSON with target field.
+	out := runIn(t, f.Dir(), "change", "discussion", "src/service.ts", "--json").
+		mustSucceed(t, "change discussion src/service.ts --json").json(t)
+	if out["created"] != false || out["discussion"] != wantPath || out["target"] != "src/service.ts" {
+		t.Errorf("--json = %v, want created=false, discussion=%q, target=src/service.ts", out, wantPath)
+	}
+
+	// Author creates a new per-file discussion cleanly.
+	second := runIn(t, f.Dir(), "change", "discussion", "README.md").
+		mustSucceed(t, "change discussion README.md")
+	wantReadme := filepath.ToSlash(filepath.Join("changesets", slug, "discussion", "README.md.md"))
+	mustContain(t, second.stdout, "Created "+wantReadme, "creating a mirrored discussion reports its path")
+
+	// Directories mirror to changesets/<id>/discussion/<dir>/DISCUSSION.md (with or without trailing slash).
+	dirOut := runIn(t, f.Dir(), "change", "discussion", "src", "--json").
+		mustSucceed(t, "change discussion src --json").json(t)
+	wantDir := filepath.ToSlash(filepath.Join("changesets", slug, "discussion", "src", "DISCUSSION.md"))
+	if dirOut["created"] != true || dirOut["discussion"] != wantDir || dirOut["target"] != "src/" {
+		t.Errorf("dir --json = %v, want created=true, discussion=%q, target=src/", dirOut, wantDir)
+	}
+
+	// A reviewer's text in a per-file discussion does not block `change ready`.
+	f.Commit("clean before ready", gittest.WithFile(wantPath, "# Discussion: src/service.ts\n"))
+	runIn(t, f.Dir(), "change", "ready").mustSucceed(t, "change ready")
+	f.Write(wantPath, "# Discussion: src/service.ts\n\n## Concurrency\n\nDoes this need a mutex?\n")
+	runIn(t, f.Dir(), "review", "submit", "--block").mustSucceed(t, "review submit --block")
+	f.Write(wantPath, "# Discussion: src/service.ts\n\n## Concurrency\n\nDoes this need a mutex?\n\n### Response\n\nYes, added.\n")
+	f.Commit("author reply", gittest.WithFile("src/service.ts", "export const ok = true; // locked\n"))
+	runIn(t, f.Dir(), "change", "ready").mustSucceed(t, "change ready after per-file discussion reply")
+}
+
 // PRD §14's TUI needs a terminal; the CLI must say so and point at the
 // non-interactive equivalents instead of hanging an agent.
 func TestReviewOpenRefusesWithoutTerminal(t *testing.T) {

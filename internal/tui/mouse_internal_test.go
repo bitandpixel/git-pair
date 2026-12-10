@@ -38,15 +38,25 @@ func wheelMsg(b tea.MouseButton, a tea.MouseAction) tea.MouseMsg {
 	return tea.MouseMsg{Action: a, Button: b}
 }
 
-// roll is one notch of the wheel, delivered the way Update delivers a key that may fetch.
-func roll(t *testing.T, m reviewModel, b tea.MouseButton) reviewModel {
+func wheelMsgAt(b tea.MouseButton, a tea.MouseAction, x, y int) tea.MouseMsg {
+	return tea.MouseMsg{Action: a, Button: b, X: x, Y: y}
+}
+
+// rollAt is one notch of the wheel at terminal cell (x, y), delivered through Update.
+func rollAt(t *testing.T, m reviewModel, b tea.MouseButton, x, y int) reviewModel {
 	t.Helper()
-	updated, cmd := m.Update(wheelMsg(b, tea.MouseActionPress))
+	updated, cmd := m.Update(wheelMsgAt(b, tea.MouseActionPress, x, y))
 	rm, ok := updated.(reviewModel)
 	if !ok {
 		t.Fatalf("a wheel event produced %T", updated)
 	}
 	return deliver(t, rm, cmd)
+}
+
+// roll is one notch of the wheel over the preview column.
+func roll(t *testing.T, m reviewModel, b tea.MouseButton) reviewModel {
+	t.Helper()
+	return rollAt(t, m, b, m.dividerAt()+1, m.boxHeight()+1)
 }
 
 func TestWheelScrollsTheDiff(t *testing.T) {
@@ -110,14 +120,115 @@ func TestWheelNeedsTheSetting(t *testing.T) {
 // Reading both would scroll six rows where the reviewer rolled three.
 func TestWheelReadsOneNotchOnce(t *testing.T) {
 	m := focusPane(t, askPreview(t, tall(previewModel(t), 60)))
+	x, y := m.dividerAt()+1, m.boxHeight()+1
 
-	updated, _ := m.Update(wheelMsg(tea.MouseButtonWheelDown, tea.MouseActionPress))
+	updated, _ := m.Update(wheelMsgAt(tea.MouseButtonWheelDown, tea.MouseActionPress, x, y))
 	rm := updated.(reviewModel)
-	updated, _ = rm.Update(wheelMsg(tea.MouseButtonWheelDown, tea.MouseActionRelease))
+	updated, _ = rm.Update(wheelMsgAt(tea.MouseButtonWheelDown, tea.MouseActionRelease, x, y))
 	rm = updated.(reviewModel)
 
 	if rm.previewOffset != wheelStep {
 		t.Errorf("press and release moved the pane to %d, want %d", rm.previewOffset, wheelStep)
+	}
+}
+
+func TestWheelOverLeftColumnScrollsViewportWithoutMovingCursorAndNavSnapsBack(t *testing.T) {
+	m := manyFileModel(t, 40)
+	m.width, m.height = 140, 24
+	m.previewOn = true
+	m = tall(m, 60)
+	m.cursor = 4
+	m.clamp()
+	m = askPreview(t, m)
+	if m.paneWidth() == 0 {
+		t.Fatal("fixture needs a split preview pane to test column routing")
+	}
+
+	leftX := 2
+	treeY := m.boxHeight() + 2
+	origPath := m.previewPath
+
+	// Scrolling down past the cursor moves only the visible rows; cursor and preview stay pinned.
+	m = rollAt(t, m, tea.MouseButtonWheelDown, leftX, treeY)
+	m = rollAt(t, m, tea.MouseButtonWheelDown, leftX, treeY)
+	if m.scroll != 2*wheelStep {
+		t.Errorf("two notches down scrolled to %d, want %d", m.scroll, 2*wheelStep)
+	}
+	if m.cursor != 4 {
+		t.Errorf("cursor moved to %d while wheel-scrolling viewport, want it fixed at 4", m.cursor)
+	}
+	if m.previewOffset != 0 {
+		t.Errorf("wheel over file nav moved previewOffset to %d, want 0", m.previewOffset)
+	}
+	if m.previewPath != origPath {
+		t.Errorf("previewPath changed from %q to %q while wheel-scrolling file nav", origPath, m.previewPath)
+	}
+	// View renders cleanly even when m.cursor is scrolled off-screen.
+	assertFrameFits(t, m)
+
+	// Scrolling all the way to the bottom clamps at maxScroll and still leaves cursor at 4.
+	maxScroll := m.metaStart - m.filesWindow()
+	for range maxScroll + 10 {
+		m = rollAt(t, m, tea.MouseButtonWheelDown, leftX, treeY)
+	}
+	if m.scroll != maxScroll || m.cursor != 4 || m.previewPath != origPath {
+		t.Errorf("at bottom: scroll=%d (want %d), cursor=%d (want 4), preview=%q (want %q)",
+			m.scroll, maxScroll, m.cursor, m.previewPath, origPath)
+	}
+
+	// A keyboard navigation event snaps the viewport back to the cursor (and advances it).
+	snapped := pressRune(m, 'j')
+	if snapped.cursor != 5 {
+		t.Errorf("after j, cursor = %d, want 5", snapped.cursor)
+	}
+	if snapped.cursor < snapped.scroll || snapped.cursor >= snapped.scroll+snapped.filesWindow() {
+		t.Errorf("after j, viewport [%d, %d) did not snap back to cursor %d",
+			snapped.scroll, snapped.scroll+snapped.filesWindow(), snapped.cursor)
+	}
+
+	// Scrolling back up from bottom reaches 0 cleanly.
+	for range maxScroll + 10 {
+		m = rollAt(t, m, tea.MouseButtonWheelUp, leftX, treeY)
+	}
+	if m.scroll != 0 {
+		t.Errorf("scrolled back to %d, want 0", m.scroll)
+	}
+}
+
+func TestWheelScrollsFileNavWhenPreviewIsHidden(t *testing.T) {
+	m := manyFileModel(t, 40)
+	m.width, m.height = 80, 24 // narrow terminal: no preview pane
+	m.mouse = MouseSetting{Report: true}
+	m.clamp()
+	if m.paneWidth() != 0 {
+		t.Fatalf("fixture has paneWidth %d, want 0", m.paneWidth())
+	}
+
+	// Anywhere horizontally scrolls the file nav when there is no preview pane.
+	m = rollAt(t, m, tea.MouseButtonWheelDown, 70, m.boxHeight()+2)
+	if m.scroll != wheelStep {
+		t.Errorf("wheel without preview pane scrolled file nav to %d, want %d", m.scroll, wheelStep)
+	}
+}
+
+func TestWheelOverOverflowingBoxScrollsBox(t *testing.T) {
+	m := boxPagingModel(t)
+	m.mouse = MouseSetting{Report: true}
+	start := m.metaScroll
+
+	m = rollAt(t, m, tea.MouseButtonWheelDown, 2, 2)
+	if m.metaScroll <= start {
+		t.Errorf("wheel over overflowing changeset box left metaScroll at %d (start %d)", m.metaScroll, start)
+	}
+}
+
+func TestWheelInOverlayScrollsDiffAtAnyX(t *testing.T) {
+	m := openOverlay(t, overlayModel(t, 60))
+	m.mouse = MouseSetting{Report: true}
+
+	m = rollAt(t, m, tea.MouseButtonWheelDown, 0, 2)
+	if m.previewOffset != wheelStep {
+		t.Errorf("wheel at X=0 in full-screen overlay moved previewOffset to %d, want %d", m.previewOffset, wheelStep)
 	}
 }
 

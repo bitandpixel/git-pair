@@ -76,7 +76,7 @@ is coming.
 | `git pair change tidy [<id>…]`          | moves the directory of a changeset the destination already holds to `changesets/.landed/<id>/`, as one commit of renames on this branch — trunk housekeeping, run by whoever maintains trunk. A landed parent whose child is still open moves, and the run notes the branch whose changeset records it as its base. `--all-landed`, `--dry-run` |
 | `git pair change wait`                  | blocks while the changeset is `READY` and exits the moment it becomes `BLOCKED`, `FEEDBACK` or `APPROVED`. Read-only, non-interactive. `--fetch` first, so a review submitted in another clone ends the wait; `--interval` (default `10s`) and `--timeout` are go durations                                                                     |
 | `git pair change feedback`              | the most recent submission as a diff (`review^..review`): `DISCUSSION.md`, `ABOUT.md` edits and reviewer code edits together. `--stat`, `--name-only` to scope it                                                                                                                                                                               |
-| `git pair change discussion`            | writes `changesets/<id>/DISCUSSION.md` from the scaffold when the file is absent and says whether it wrote it or found it. The author's route to the conversation: non-interactive, opens nothing, needs no terminal, because an author may not run `review discussion`                                                                         |
+| `git pair change discussion [path]`     | writes `changesets/<id>/DISCUSSION.md` — or `changesets/<id>/discussion/<path>.md` when a path is given — from the scaffold when absent and says whether it wrote it or found it. The author's route to the conversation: non-interactive, opens nothing, needs no terminal, because an author may not run `review discussion`                  |
 | `git pair status`                       | derived state, the reason for it, and a `next_action`. Observing, not deciding                                                                                                                                                                                                                                                                  |
 | `git pair queue`                        | every branch whose changeset is `READY`, longest wait first, read from the repository rather than the checkout; plus the approved work whose author asked for the merge                                                                                                                                                                         |
 | `git pair diff`                         | the whole changeset, or a span. `--stat` and `--tool` included                                                                                                                                                                                                                                                                                  |
@@ -112,15 +112,20 @@ own, so fill in whatever headings `ABOUT.md` actually has rather than the list a
 still holding its scaffold is the most common cause of a confused reviewer, and `change ready` says so
 on stderr.
 
-Answer reviewers in `DISCUSSION.md` under `changesets/<id>/`. It is one file per changeset, written by
-both sides, with no schema — your own headings, your own level, your own shape of reply — and nothing
-parses it. A reply is an appended section, and it names who is answering — `### Response` under the reviewer's
-heading is enough — because the two voices sit in one file, and git history, which does record who wrote each
-line and in what order, is not what a reader of the file sees. Initialize the file from its template with
-`git pair change discussion` when it does not exist yet: it is not scaffolded by `git pair init`, because an
-empty conversation file in every changeset is bloat. A team that wants a shape for the conversation commits
-`.git-pair/discussion-template.md`, read by the same rules as `.git-pair/about-template.md`. `ABOUT.md` may be
-commented on by the reviewer, but it is not where a conversation happens: it describes the change.
+Answer reviewers in `DISCUSSION.md` under `changesets/<id>/`, or in a mirrored discussion under
+`changesets/<id>/discussion/` (`discussion/<path>.md` for a file, `discussion/<dir>/DISCUSSION.md`
+for a directory) when the conversation is targeted to one path. Both are plain Markdown written by
+both sides, with no schema — your own headings, your own level, your own shape of reply — and
+nothing parses them. A reply is an appended section, and it names who is answering — `### Response`
+under the reviewer's heading is enough — because the two voices sit in one file, and git history,
+which does record who wrote each line and in what order, is not what a reader of the file sees.
+Initialize any of these files from its template with `git pair change discussion [path]` when it
+does not exist yet: none are scaffolded by `git pair init`, because empty conversation files in
+every changeset are bloat. A team that wants a shape for the conversation commits
+`.git-pair/discussion-template.md` (or `.git-pair/file-discussion-template.md` for mirrored
+discussions, where `{{path}}` names the target), read by the same rules as
+`.git-pair/about-template.md`. `ABOUT.md` may be commented on by the reviewer, but it is not where a
+conversation happens: it describes the change.
 
 ## Reading a review that just arrived
 

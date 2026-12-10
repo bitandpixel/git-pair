@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"gitpair/internal/changeset"
@@ -145,9 +146,15 @@ func runChangeCombine(ctx context.Context, a *app, opts *combineOptions) error {
 		return err
 	}
 
-	// The discussion text has to be read before the move, because after it the file is under the archive and the
-	// copy would be naming a path the command just relocated.
+	// The discussion text has to be read before the move, because after it the files are under the archive and
+	// the copy would be naming a path the command just relocated.
 	var discussion string
+	type archivedFileDiscussion struct {
+		target      string
+		archivePath string
+		body        string
+	}
+	var fileDiscussions []archivedFileDiscussion
 	if opts.discussion {
 		body, err := os.ReadFile(filepath.Join(repo.Dir, vanishing.Path(changeset.DiscussionFile)))
 		switch {
@@ -157,6 +164,31 @@ func runChangeCombine(ctx context.Context, a *app, opts *combineOptions) error {
 			// The folded changeset never had a conversation, so there is nothing to bring across.
 		default:
 			return err
+		}
+		found, err := vanishing.FileDiscussions(repo)
+		if err != nil {
+			return err
+		}
+		targets := make([]string, 0, len(found))
+		for target := range found {
+			targets = append(targets, target)
+		}
+		sort.Strings(targets)
+		for _, target := range targets {
+			raw, err := os.ReadFile(filepath.Join(repo.Dir, found[target]))
+			if err != nil {
+				return err
+			}
+			trimmed := strings.TrimSpace(string(raw))
+			if trimmed == "" {
+				continue
+			}
+			relInVanishing := strings.TrimPrefix(found[target], filepath.ToSlash(vanishing.Dir)+"/")
+			fileDiscussions = append(fileDiscussions, archivedFileDiscussion{
+				target:      target,
+				archivePath: filepath.ToSlash(filepath.Join(archive, relInVanishing)),
+				body:        trimmed,
+			})
 		}
 	}
 
@@ -168,6 +200,11 @@ func runChangeCombine(ctx context.Context, a *app, opts *combineOptions) error {
 	}
 	if discussion != "" {
 		if err := appendDiscussion(repo, survivor, filepath.Join(archive, changeset.DiscussionFile), discussion); err != nil {
+			return err
+		}
+	}
+	for _, fd := range fileDiscussions {
+		if err := appendFileDiscussion(repo, survivor, fd.target, fd.archivePath, fd.body); err != nil {
 			return err
 		}
 	}
@@ -199,13 +236,17 @@ func runChangeCombine(ctx context.Context, a *app, opts *combineOptions) error {
 		a.printf("appended %s's discussion to %s under a line naming the archive; the original stays in %s\n",
 			gone, survivor.DiscussionPath(), archive)
 	}
+	if len(fileDiscussions) > 0 {
+		a.printf("appended %d per-file discussion(s) from %s into %s/%s/; the originals stay in %s\n",
+			len(fileDiscussions), gone, survivor.Dir, changeset.DiscussionDir, archive)
+	}
 	a.printf("%s now carries one unlanded changeset, so offer it again with `git pair change ready`\n", branch)
 	if opts.json {
 		return a.emitJSON(map[string]any{
 			"into": into, "combined": gone, "archive": archive, "commit": sha,
 			"keptBase": kept.Base, "keptBaseChangeset": kept.BaseChangeset,
 			"droppedBase": before.Base, "droppedBaseChangeset": before.BaseChangeset,
-			"discussionAppended": discussion != "",
+			"discussionAppended": discussion != "" || len(fileDiscussions) > 0,
 		})
 	}
 	return nil
@@ -262,6 +303,39 @@ func appendDiscussion(repo *git.Repo, survivor changeset.Changeset, archivePath,
 		out += "\n"
 	}
 	out += fmt.Sprintf("\nBrought across from %s:\n\n%s\n", archivePath, body)
+	return os.WriteFile(path, []byte(out), 0o644)
+}
+
+// appendFileDiscussion brings one disappeared per-file discussion into the survivor's mirrored path.
+func appendFileDiscussion(repo *git.Repo, survivor changeset.Changeset, target, archivePath, body string) error {
+	relPath, err := survivor.FileDiscussionPath(target)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(repo.Dir, relPath)
+	existing, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+	case os.IsNotExist(err):
+		template, terr := changeset.ResolveFileDiscussionTemplate(repo, survivor.Slug, target)
+		if terr != nil {
+			return terr
+		}
+		existing = []byte(template)
+	default:
+		return err
+	}
+	if strings.Contains(string(existing), body) {
+		return nil
+	}
+	out := string(existing)
+	if !strings.HasSuffix(out, "\n") {
+		out += "\n"
+	}
+	out += fmt.Sprintf("\nBrought across from %s:\n\n%s\n", archivePath, body)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
 	return os.WriteFile(path, []byte(out), 0o644)
 }
 

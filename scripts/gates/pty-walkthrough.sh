@@ -32,6 +32,9 @@ T=$(mktemp -d /tmp/git-pair-pty.XXXXXX)
 # one. `pty-tui.py` pins what the terminal needs (`TERM`, `COLUMNS`, and the colour switches it removes); this
 # pins what the product reads.
 for __env in $(compgen -e | grep '^GIT_PAIR_' || true); do unset "$__env"; done
+# Isolate user-level TUI preferences (~/.config/git-pair/tui.json) so a developer's own saved
+# preference (such as hiding the shortcut bar) cannot affect the walkthrough's assertions.
+export XDG_CONFIG_HOME="$T/config"
 # A failed scenario is worth more kept than re-run: the transcripts are the only record of what the
 # terminal actually received, and a check that fails once in twenty does not reproduce on demand.
 trap 'if [ "${FAILED:-0}" = 1 ]; then echo "PTY: transcripts kept for inspection in $T"; else rm -rf "$T"; fi' EXIT
@@ -974,6 +977,46 @@ for why in fails:
     break
 sys.exit(0 if not fails else 1)
 PY
+
+# --- helper bar toggle (?) persists across sessions -------------------------
+step "helper bar: ? hides it, persists across sessions, and restores it"
+R=$WR
+( COLS=100 ROWS=24; session helphide ?,q )
+refuse "? hides the shortcut bar" 0 "$T/helphide.raw" "q quit"
+expectfile "the preference persisted to XDG_CONFIG_HOME" "$XDG_CONFIG_HOME/git-pair/tui.json"
+( COLS=100 ROWS=24; session helppersist q )
+refuse "the next session starts with the shortcut bar hidden" -1 "$T/helppersist.raw" "q quit"
+( COLS=100 ROWS=24; session helpshow ?,q )
+expect "pressing ? again brings the shortcut bar back" 0 "$T/helpshow.raw" "q quit"
+
+# --- per-file discussion: indicator in tree and preview with C --------------
+step "per-file discussion: mirrored file lights up indicator and previews with C"
+(cd "$WR" && "$G" change discussion src/keep.go >/dev/null) || fail "change discussion src/keep.go failed"
+printf '\n## Naming\n\nKeep this exported.\n' >> "$WR/changesets/written/discussion/src/keep.go.md"
+( COLS=120 ROWS=30; session filedisc q )
+expectall "file with mirrored discussion carries the indicator" "$T/filedisc.raw" $'keep.go \u00b6'
+# Walk down to keep.go and press C to preview its discussion without leaving the screen.
+# Rows in WR: changesets/written/, ABOUT.md, CHANGESET.yaml, discussion/, ..., notes/, src/, elsewhere.go, keep.go
+# Fold changesets/ and notes/ or walk straight to keep.go via a dedicated minimal repo.
+DR="$T/discrepo"
+mkdir -p "$DR/src"
+git init -q -b main "$DR"
+git -C "$DR" config user.email d@example.com
+git -C "$DR" config user.name Discusser
+git -C "$DR" config commit.gpgsign false
+printf 'package main\n\nfunc One() {}\n' > "$DR/src/one.go"
+git -C "$DR" add -A && git -C "$DR" commit -qm "seed"
+git -C "$DR" switch -qc filedisc
+(cd "$DR" && "$G" init --base main >/dev/null) || { echo "disc fixture: init failed"; exit 1; }
+printf '# filedisc\n\n## Summary\n\nPer-file discussion check.\n' > "$DR/changesets/filedisc/ABOUT.md"
+printf 'package main\n\nfunc One() { return }\n' > "$DR/src/one.go"
+git -C "$DR" add -A && git -C "$DR" commit -qm "edit one.go"
+(cd "$DR" && "$G" change discussion src/one.go >/dev/null) || fail "change discussion src/one.go failed"
+printf '\n## Review note\n\nCheck early return.\n' >> "$DR/changesets/filedisc/discussion/src/one.go.md"
+R=$DR
+# 10j clamps on the last tree row (src/one.go), then C toggles its discussion preview.
+( COLS=120 ROWS=30; session discpreview 1,0,j,C,q )
+expect "C previews the mirrored file discussion in the right pane" 3 "$T/discpreview.raw" "Check early return."
 
 # --- verdict ---------------------------------------------------------------
 # Read the channel the subshells could reach, not the variable they could not.
